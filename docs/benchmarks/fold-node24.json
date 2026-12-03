@@ -1,0 +1,126 @@
+{
+  "baseline_commit": "8860a11065fea31e194545186535c570dbf6c47a",
+  "scope": "Elapsed local prompt preparation time in foldConversationForAgy only; no AGY/model latency measured",
+  "node": "v24.22.3",
+  "platform": "linux",
+  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "samples": 3,
+  "warmup": 1,
+  "results": [
+    {
+      "name": "ordinary-60kb",
+      "input_messages": 50,
+      "adjacent_injections": false,
+      "input_bytes": 59236,
+      "dropped_history_turns": 0,
+      "identical_output": true,
+      "iterations_per_sample": 50,
+      "before_median_ms": 0.11625070000000022,
+      "after_median_ms": 0.06819122000000022,
+      "speedup": 1.7047751895331957,
+      "before_samples_ms": [
+        0.3107563000000002,
+        0.11625070000000022,
+        0.10597785999999985
+      ],
+      "after_samples_ms": [
+        0.12837368,
+        0.06819122000000022,
+        0.06657326000000012
+      ]
+    },
+    {
+      "name": "long-500kb",
+      "input_messages": 202,
+      "adjacent_injections": false,
+      "input_bytes": 506976,
+      "dropped_history_turns": 0,
+      "identical_output": true,
+      "iterations_per_sample": 10,
+      "before_median_ms": 4.582352800000001,
+      "after_median_ms": 1.3896973000000004,
+      "speedup": 3.297374759237137,
+      "before_samples_ms": [
+        10.4969965,
+        4.582352800000001,
+        4.228948500000001
+      ],
+      "after_samples_ms": [
+        1.3896973000000004,
+        1.474474200000003,
+        1.3036248999999998
+      ]
+    },
+    {
+      "name": "over-limit-2mb",
+      "input_messages": 1802,
+      "adjacent_injections": false,
+      "input_bytes": 1986976,
+      "dropped_history_turns": 1158,
+      "identical_output": true,
+      "iterations_per_sample": 1,
+      "before_median_ms": 3368.3509920000015,
+      "after_median_ms": 5.4880190000003495,
+      "speedup": 613.7644552615045,
+      "before_samples_ms": [
+        3311.1199180000003,
+        3368.3509920000015,
+        3377.2922290000006
+      ],
+      "after_samples_ms": [
+        5.863855999999942,
+        5.4880190000003495,
+        5.167883999998594
+      ]
+    },
+    {
+      "name": "many-turns-4mb",
+      "input_messages": 8002,
+      "adjacent_injections": false,
+      "input_bytes": 4621076,
+      "dropped_history_turns": 6763,
+      "identical_output": true,
+      "iterations_per_sample": 1,
+      "before_median_ms": 39729.04879,
+      "after_median_ms": 13.210052000009455,
+      "speedup": 3007.4861771907913,
+      "before_samples_ms": [
+        37901.33202100001,
+        39729.04879,
+        42091.067511
+      ],
+      "after_samples_ms": [
+        13.210052000009455,
+        12.720698999997694,
+        14.784255999984453
+      ]
+    },
+    {
+      "name": "adjacent-injections-1mb",
+      "input_messages": 6002,
+      "adjacent_injections": true,
+      "input_bytes": 975576,
+      "dropped_history_turns": 0,
+      "identical_output": true,
+      "iterations_per_sample": 1,
+      "before_median_ms": 1778.7682619999978,
+      "after_median_ms": 8.04221499999403,
+      "speedup": 221.17889934568004,
+      "before_samples_ms": [
+        1791.880707000004,
+        1750.5409809999983,
+        1778.7682619999978
+      ],
+      "after_samples_ms": [
+        8.04221499999403,
+        7.5749850000138395,
+        8.196043000003556
+      ]
+    }
+  ],
+  "current_source_sha256": {
+    "lib/gemini/fold.js": "f4dafeac4cd1870e1442767ecaa106e65090761c127e10bc2e18ce29351741e7",
+    "lib/common/messages.js": "73cbc5d8d5cb207e1a9980e6d8d71791ae541a20f6f03cbc8dc59717fb8ab11f",
+    "lib/gemini/agy.js": "0261780bbefb7eb70c25daa8ea951503d7ca69788b63b5a0fda2b576e343dce0"
+  }
+}

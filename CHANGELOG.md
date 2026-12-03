@@ -1,5 +1,106 @@
 # Changelog
 
+## 3.3.0 — experimental Shared Gemini sessions (preview)
+
+- Add an explicit Shared mode for chat and opted-in extension tasks to use one
+  native AGY conversation across rewritten prompts. Each request sends its full
+  current snapshot; earlier native tasks remain in history. Adaptive/Persistent
+  retain their exact-history rules, and Stateless remains the default.
+- Register `{{subscriptions_gemini_shared}}` for auxiliary Connection Manager
+  presets. The panel provides a copyable Include Body snippet that resolves
+  the current saved chat and reset epoch per request, without changing the
+  calling extension. A selected preset and preset inclusion are required.
+- Serialize joined workloads. Add independent 30-minute sliding inactivity,
+  configurable 32-call default, and a 720,000-byte submitted-content estimate
+  that rebuilds before the next append exceeds the budget. The idle timeout
+  is not AGY's cache TTL; the byte meter is not native context size.
+- Rotate Shared epochs for observed edit/delete/swipe events, reset explicitly
+  on swipe/regenerate, and preserve failure/stop/cancellation safeguards.
+- Reject Shared snapshots needing agent spill or truncation before changing
+  the retained session. The 180,000-byte stdin budget includes task framing.
+- Show Shared mode, context policy, last workload, limits and per-request
+  cached/uncached usage. The agent honors requested output formats such as JSON.
+- Add 28 regression tests, including 11 generated property groups, plus the
+  supplied four-call telemetry fixture. Extend finite routing checks to all
+  96 inputs across three modes; the completion domain stays at 128 inputs.
+
+Update both server and panel. The agent-template change causes a one-time
+Adaptive rebuild or Persistent reset. Finish/cancel background jobs before
+switching chats: the macro binds when the request is assembled and cannot
+infer an earlier payload's originating chat. Live cache hits, output quality
+and the exact extension profile path require the host acceptance test in
+[the session guide](docs/GEMINI_SESSIONS.md).
+
+## 3.2.1 — performance and generated regression checks (preview)
+
+**Performance and maintenance**
+
+- Replace repeated full-history rendering during AGY budget selection with
+  exact per-section byte accounting and prefix sums. Default prompt output is
+  compared against the historical implementation; actual native agent names
+  are now included in the byte budget.
+- Resume existing native sessions without scanning every unrelated checkpoint.
+  Retention and capacity cleanup runs when admitting a new scope; the current
+  scope's expiry is still checked on every turn.
+- Share provider field normalization/serialization and bounded UI metadata
+  fallback. Keep every provider, compatibility route and diagnostic.
+- Add seeded, shrinking property tests, historical bug coverage, reproducible
+  CPU/registry benchmarks and optional Z3 proofs with explicit assumptions.
+  See [verification](docs/VERIFICATION.md) for results and limitations.
+
+**Fixed counterexamples**
+
+- Overlapping stop markers now produce the same prefix across arbitrary stream
+  chunking. EOF stop matches propagate to the writer; astral Unicode letters
+  no longer cause false prefill stripping at a word boundary.
+- Non-string settings cannot select API billing or crash normalization; repeated
+  loading keeps saved listener routes stable; fractional budgets cannot become
+  zero. Authentication denial stops metadata fallback on both GET and POST.
+- Codex subscription endpoint guards require HTTPS. Output after terminal
+  refusal, tool or model-reroute signals is suppressed during cancellation.
+- Mixed-case AGY credential aliases cannot leave a conflicting Google API key
+  behind. Malformed IPv4 addresses are no longer treated as loopback.
+- Usage trackers snapshot their cumulative baseline and distinguish a null
+  step boundary from an existing conversation. Leased context is immutable.
+- Events after AGY's terminal result invalidate the reusable checkpoint.
+  Invalid or impossible custom prompt budgets are rejected explicitly.
+
+Dynamic prompt rewrites still require a rebuild in Adaptive mode or reset in
+Persistent mode. This release does not promise cache hits or change AGY's
+native conversation semantics. Live provider/OS acceptance remains separate
+from offline automated verification.
+
+## 3.2.0 — native Gemini sessions (preview)
+
+**New**
+
+- Opt-in Adaptive and Persistent sessions use AGY's native `--conversation`
+  interface with a stable isolated agent. Stateless remains the default.
+- Saved character/group chats and explicitly named auxiliary workloads have
+  independent identities. Queues serialize one session's turns; different
+  workloads can run concurrently.
+- Exact context checks rebuild changed history in Adaptive mode and return
+  a reset instruction in Persistent mode. Partial, stopped, transformed or
+  failed replies cannot become reusable checkpoints.
+- The Gemini panel shows the current native conversation ID, routing reason,
+  last-request cache/usage and cumulative CLI counters, with Refresh and
+  Reset controls. Reset epochs survive chat metadata saves.
+- Cumulative AGY usage is converted to per-request usage; completed step
+  events are deduplicated and replayed steps excluded. Native sessions use
+  uncached-input accounting by default. Optional
+  `ST_SUBSCRIPTIONS_AGY_INPUT_TOKENS=uncached|inclusive` handles other telemetry
+  conventions without inventing a CLI-version cutoff.
+
+**Preview limits**
+
+- Automated coverage uses a fake AGY CLI and real HTTP/CompletionWriter
+  paths. A live AGY/SillyTavern acceptance run remains necessary.
+- Dynamic prompts may rebuild frequently. Continue/impersonate/quiet jobs
+  stay stateless unless separately configured by their caller.
+- Retention bounds the plugin's mapping registry; it does not delete AGY's
+  own history or immutable session agent files. One ST server process must
+  own each runtime directory. See [the session guide](docs/GEMINI_SESSIONS.md).
+
 ## 3.1.0
 
 Update: restart SillyTavern (it pulls the code), then run `npm install` inside

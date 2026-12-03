@@ -1,0 +1,84 @@
+{
+  "baseline_commit": "8860a11065fea31e194545186535c570dbf6c47a",
+  "scope": "Wall-clock registry resume and commit, including hashing and two fsync writes; no AGY/model latency measured",
+  "conditions": "Private temporary directories, prevalidated warm filesystem cache, synthetic identical-size histories; setup, restore and assertions excluded",
+  "node": "v24.22.3",
+  "platform": "linux",
+  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "samples": 7,
+  "warmup": 2,
+  "current_source_sha256": {
+    "lib/gemini/session-manager.js": "3b9b448d11ea43c880521e30cf78ca4f9457501c035171ea9e438af81bacd4b2",
+    "lib/gemini/context-sync.js": "cf16efadc81786de416e60d0be810a013d95037e42f93dc6b635b9d509120494",
+    "lib/common/messages.js": "73cbc5d8d5cb207e1a9980e6d8d71791ae541a20f6f03cbc8dc59717fb8ab11f",
+    "lib/common/runtime.js": "2de0d288da383ab3cd2fc48a20a71a47aef0ea88b8abf83536041aedda3f3a8d",
+    "lib/common/abort.js": "d08e1fa0a874eb7736cbc943933f65c1aca6abf59d75024d16f745bba8446120",
+    "lib/gemini/session-policy.js": "cc4cf35dbde645e5f4df9986e1859bae3b98d149d6777cd3fee4c4a070f784ca"
+  },
+  "results": [
+    {
+      "name": "single-scope",
+      "registry_scopes": 1,
+      "message_hashes_per_checkpoint": 1000,
+      "request_messages": 1002,
+      "request_json_bytes": 216560,
+      "registry_bytes": 183366,
+      "identical_resume_output": true,
+      "identical_committed_checkpoint": true,
+      "output_sha256": "18a619fa516e6b7fe6ff30906adfd2d65fb4272192876a39717ff4e0e4d9492f",
+      "before_median_ms": 20.086714999999913,
+      "after_median_ms": 19.690004000000044,
+      "speedup": 1.020147837450915,
+      "before_samples_ms": [
+        19.448609999999974,
+        44.708717999999976,
+        31.153369999999995,
+        44.76026400000001,
+        16.432608000000073,
+        17.53784600000006,
+        20.086714999999913
+      ],
+      "after_samples_ms": [
+        20.802401999999972,
+        24.654375000000016,
+        19.819841999999994,
+        18.61292900000001,
+        19.690004000000044,
+        18.54703200000006,
+        19.682285000000093
+      ]
+    },
+    {
+      "name": "populated-registry",
+      "registry_scopes": 200,
+      "message_hashes_per_checkpoint": 1000,
+      "request_messages": 1002,
+      "request_json_bytes": 216560,
+      "registry_bytes": 36673490,
+      "identical_resume_output": true,
+      "identical_committed_checkpoint": true,
+      "output_sha256": "18a619fa516e6b7fe6ff30906adfd2d65fb4272192876a39717ff4e0e4d9492f",
+      "before_median_ms": 258.72357399999964,
+      "after_median_ms": 10.394948000000113,
+      "speedup": 24.88935721467744,
+      "before_samples_ms": [
+        274.3713319999997,
+        258.72357399999964,
+        257.2104379999996,
+        255.65400099999988,
+        257.21902899999986,
+        263.2581200000004,
+        269.6249769999995
+      ],
+      "after_samples_ms": [
+        11.977708999999777,
+        21.777473999999984,
+        25.73064000000022,
+        9.52074200000061,
+        8.837270999999419,
+        10.394948000000113,
+        10.027332999999999
+      ]
+    }
+  ]
+}

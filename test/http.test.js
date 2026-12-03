@@ -607,15 +607,22 @@ test('installUiExtension respects ST_SUBSCRIPTIONS_NO_UI_INSTALL and a missing S
     }
 });
 
-test('ST-mounted routes are GET-only and registered without a body parser', () => {
+test('ST-mounted health routes remain GET-only; session controls use scoped JSON POST', () => {
     const routes = {};
+    const posts = {};
     const router = {
         use() { throw new Error('no middleware expected on the SillyTavern router'); },
         get(path, handler) { routes[path] = handler; },
+        post(path, ...handlers) { posts[path] = handlers; },
     };
     mountStRoutes(router);
     assert.deepEqual(Object.keys(routes).sort(), ['/models', '/quota', '/status']);
     for (const h of Object.values(routes)) assert.equal(typeof h, 'function');
+    assert.deepEqual(Object.keys(posts).sort(), ['/gemini/session', '/gemini/session/reset']);
+    for (const handlers of Object.values(posts)) {
+        assert.equal(handlers.length, 2, 'scoped JSON parser then safe handler');
+        assert.ok(handlers.every((h) => typeof h === 'function'));
+    }
 });
 
 test('safeRoute turns sync throws and rejections into JSON 500s, never unhandled rejections', async () => {

@@ -13,6 +13,7 @@ import { isAbortError } from '../lib/common/abort.js';
 import { CompletionWriter } from '../lib/common/completion.js';
 import { runGeminiChat } from '../lib/gemini/chat.js';
 import { GeminiSessionManager, __setGeminiSessionManagerForTests } from '../lib/gemini/session-manager.js';
+import { fc, check } from './property-helpers.js';
 
 const SNAPSHOTS = [
     { input_tokens: 23176, output_tokens: 68, thinking_tokens: 63, cache_read_tokens: 0, total_tokens: 23244 },
@@ -67,6 +68,9 @@ if (config.emptyError) {
             }
         }
         if (!config.omitResult) out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', ...(config.omitFinalResponse ? {} : { response: config.finalResponse ?? response }), usage: cumulative } });
+        if (config.lateEvent === 'text') step(index * 2 + 2, { state: 'DONE', step_type: 'agent_response', text_delta: config.lateText || 'late', usage });
+        if (config.lateEvent === 'checkpoint') step(index * 2 + 2, { state: 'DONE', step_type: 'checkpoint', usage });
+        if (config.lateEvent === 'result') out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response, usage: cumulative } });
     }
 }
 `;
@@ -94,6 +98,18 @@ function agent() {
     return { name };
 }
 const cliOptions = () => ({ model: 'gemini-3.1-pro-high', prompt: 'User: hi', timeoutMs: 5000, firstOutputMs: 2000, idleMs: 2000 });
+
+test('property: activity after a terminal AGY result never creates a reusable checkpoint', async () => {
+    const manager = isolatedRegistry();
+    await check(fc.asyncProperty(fc.constantFrom('text', 'checkpoint', 'result'), fc.string({ minLength: 1, maxLength: 16 }), async (lateEvent, lateText) => {
+        const identity = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0' };
+        configure({ lateEvent, lateText });
+        const out = await chat(INITIAL_MESSAGES, settingsFor(identity));
+        assert.equal(out.res.statusCode, 200);
+        assert.equal(manager.inspect(identity).state, 'invalid');
+        assert.ok(!out.res.body.usage);
+    }), { numRuns: 12, examples: [['text', 'late'], ['checkpoint', 'x'], ['result', 'x']] });
+});
 
 test.after(() => {
     for (const run of runs()) if (run.agent.startsWith('st-subscriptions-session-')) {

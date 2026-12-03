@@ -1,5 +1,44 @@
 # Changelog
 
+## 3.2.1 — performance and generated regression checks (preview)
+
+**Performance and maintenance**
+
+- Replace repeated full-history rendering during AGY budget selection with
+  exact per-section byte accounting and prefix sums. Default prompt output is
+  compared against the historical implementation; actual native agent names
+  are now included in the byte budget.
+- Resume existing native sessions without scanning every unrelated checkpoint.
+  Retention and capacity cleanup runs when admitting a new scope; the current
+  scope's expiry is still checked on every turn.
+- Share provider field normalization/serialization and bounded UI metadata
+  fallback. Keep every provider, compatibility route and diagnostic.
+- Add seeded, shrinking property tests, historical bug coverage, reproducible
+  CPU/registry benchmarks and optional Z3 proofs with explicit assumptions.
+  See [verification](docs/VERIFICATION.md) for results and limitations.
+
+**Fixed counterexamples**
+
+- Overlapping stop markers now produce the same prefix across arbitrary stream
+  chunking. EOF stop matches propagate to the writer; astral Unicode letters
+  no longer cause false prefill stripping at a word boundary.
+- Non-string settings cannot select API billing or crash normalization; repeated
+  loading keeps saved listener routes stable; fractional budgets cannot become
+  zero. Authentication denial stops metadata fallback on both GET and POST.
+- Codex subscription endpoint guards require HTTPS. Output after terminal
+  refusal, tool or model-reroute signals is suppressed during cancellation.
+- Mixed-case AGY credential aliases cannot leave a conflicting Google API key
+  behind. Malformed IPv4 addresses are no longer treated as loopback.
+- Usage trackers snapshot their cumulative baseline and distinguish a null
+  step boundary from an existing conversation. Leased context is immutable.
+- Events after AGY's terminal result invalidate the reusable checkpoint.
+  Invalid or impossible custom prompt budgets are rejected explicitly.
+
+Dynamic prompt rewrites still require a rebuild in Adaptive mode or reset in
+Persistent mode. This release does not promise cache hits or change AGY's
+native conversation semantics. Live provider/OS acceptance remains separate
+from offline automated verification.
+
 ## 3.2.0 — native Gemini sessions (preview)
 
 **New**

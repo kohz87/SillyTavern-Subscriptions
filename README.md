@@ -332,11 +332,26 @@ is set. Changing the port? Update **Listener base URL** in the panel.
 ## Development
 
 ```bash
-npm test                          # unit tests
+npm install --include=dev         # includes the pinned fast-check development dependency
+npm test                          # examples, generated properties and fake-CLI integration
+npm run test:properties           # generated regression checks only
+npm run bench:fold                # baseline comparison; several minutes for oversized histories
+npm run bench:sessions            # baseline registry comparison; no model calls
+python3 -m pip install -r proofs/requirements.txt
+npm run prove                    # optional Z3 checks; Python is not needed to run the plugin
 node test/integration.js          # standalone listener on :8911, status + model lists
 LIVE=1 node test/integration.js   # + one tiny chat per ready provider (spends subscription quota)
 BACKEND=auto LIVE=codex node test/integration.js   # opt in to key/relay billing for a test
 ```
+
+Property failures report a reproducible seed and minimized path. For example,
+`PBT_SEED=20261203 PBT_RUNS=2000 node --test test/session-properties.test.js`
+runs a larger generated sample. Use `PBT_PATH` with a single selected failing
+test to replay its minimized counterexample. Benchmarks require git history
+containing baseline `8860a11`; fetch that commit if using a shallow checkout.
+See [verification and performance](docs/VERIFICATION.md) for measured results,
+the [historical regression map](docs/REGRESSION_PROPERTIES.md), proof scopes,
+counterexamples and remaining integration assumptions.
 
 ## License
 

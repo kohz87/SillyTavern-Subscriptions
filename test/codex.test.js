@@ -456,7 +456,12 @@ test('already-aborted signal: no thread is started', async () => {
     assert.equal(server.calls.length, 0);
 });
 
-test('idle watchdog: long window before the first text, short window between deltas', async () => {
+test('idle watchdog: long window before the first text, short window between deltas', { timeout: 5000 }, async (t) => {
+    // A real app-server's stdio keeps the event loop alive while the watchdog
+    // waits. The in-process fake needs its own referenced transport stand-in.
+    const transport = setInterval(() => {}, 1000);
+    t.after(() => clearInterval(transport));
+
     // Silent reasoning longer than the short window but shorter than the long one survives.
     const quiet = new FakeServer({
         script: (s) => setTimeout(() => { s.emit('item/agentMessage/delta', { itemId: 'm1', delta: 'late but fine' }); s.complete(); }, 60),

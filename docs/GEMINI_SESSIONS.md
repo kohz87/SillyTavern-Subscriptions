@@ -13,7 +13,7 @@ its normal full-message request behavior.
 ## Enable it
 
 1. Update both the server plugin and the companion panel to this branch's
-   version **3.2.0**. Restart SillyTavern and hard-refresh the browser. A panel
+   version **3.2.1**. Restart SillyTavern and hard-refresh the browser. A panel
    installed through the extension dialog is a separate git checkout; updating
    the server plugin alone will not update it. The plugin's auto-installed
    panel copy updates on restart when no dialog-installed copy exists.
@@ -177,8 +177,11 @@ Reset after changing the signed-in Google account within the same AGY home.
 
 Idle mapping retention defaults to **360 minutes** and accepts integers
 from 1 to 10,080. The registry holds up to 200 scopes. Expired/old mappings
-are pruned when sessions are used; the value is independent of AGY's cache
-expiry. Persistent mode reports an expired current mapping as a conflict.
+are pruned when a new scope is admitted. Updating an existing scope reads
+only that checkpoint and still checks its expiry on every turn; unrelated
+expired mappings can remain until the next admission. This retention value
+is independent of AGY's cache expiry. Persistent mode reports an expired
+current mapping as a conflict.
 
 The plugin writes hashed-context checkpoints and metadata under
 `.runtime/gemini-sessions/`, with private file permissions and atomic

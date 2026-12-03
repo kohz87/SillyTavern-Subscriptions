@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.2.0';
+export const UI_VERSION = '3.2.1';
 export const SETTINGS_VERSION = 4;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -91,6 +91,30 @@ const sessionString = (v, maxLength) => typeof v === 'string' && v.trim().length
     && v.length <= maxLength && !/[\u0000-\u001f\u007f]/u.test(v) ? v : undefined;
 const sessionTtl = (v) => Number.isInteger(v) && v >= 1 && v <= 10080 ? v : GEMINI_SESSION_TTL_MINUTES;
 const sessionNonce = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(v) ? v : undefined;
+
+// One provider-field contract serves persisted settings and request injection.
+// Keep it in this standalone panel file: auto-installed panels have no imports.
+const BOOLEANS = [false, true];
+const PROVIDER_FIELDS = Object.fromEntries(Object.entries({
+    claude: { backend: BACKENDS, effort: CLAUDE_EFFORTS, thinking: CLAUDE_THINKING, identityMode: BOOLEANS, useResume: BOOLEANS, fastMode: BOOLEANS },
+    codex: { backend: BACKENDS, effort: CODEX_EFFORTS, serviceTier: CODEX_TIERS, reasoningSummary: CODEX_SUMMARIES, verbosity: CODEX_VERBOSITY },
+    gemini: { backend: BACKENDS, effort: GEMINI_EFFORTS },
+}).map(([provider, fields]) => [provider, Object.entries(fields).map(([key, allowed]) => ({
+    key, allowed, fallback: defaultSettings[provider][key],
+    wireKey: key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`),
+}))]));
+
+function providerSettings(provider, value, wire = false) {
+    const source = isPlainObject(value) ? value : {};
+    const result = {};
+    for (const { key, wireKey, allowed, fallback } of PROVIDER_FIELDS[provider]) {
+        const raw = provider === 'codex' && key === 'effort' && source[key] === 'ultra' ? 'max' : source[key];
+        const normalized = oneOf(allowed, raw, fallback);
+        if (wire && ((key === 'effort' && normalized === 'auto') || (key === 'verbosity' && normalized === 'default'))) continue;
+        result[wire ? wireKey : key] = normalized;
+    }
+    return result;
+}
 
 function addNotice(s, id) {
     if (!s.notices.includes(id)) s.notices.push(id);
@@ -149,8 +173,10 @@ export function normalizeUrl(url) {
  * fragment; a pasted /v1, /claude/v1 … suffix is stripped. Empty → default.
  * @returns {string|null} null when the value is not a usable base URL
  */
-export function parseEndpointBase(value) {
-    const raw = normalizeUrl(value).replace(/\/(claude|codex|gemini)?\/?v1$/i, '');
+export function parseEndpointBase(value, { stripRoute = true } = {}) {
+    let raw;
+    try { raw = normalizeUrl(value); } catch { return null; }
+    if (stripRoute) raw = raw.replace(/\/(claude|codex|gemini)?\/?v1$/i, '');
     if (!raw) return DEFAULT_BASE;
     let u;
     try { u = new URL(raw); } catch { return null; }
@@ -167,38 +193,23 @@ export function parseEndpointBase(value) {
 export function normalizeSettings(s) {
     for (const p of PROVIDER_KEYS) {
         if (!isPlainObject(s[p])) s[p] = clone(defaultSettings[p]);
+        Object.assign(s[p], providerSettings(p, s[p]));
     }
     s.enabled = asBool(s.enabled, true);
     s.showReasoning = asBool(s.showReasoning, true);
     s.scope = oneOf(SCOPES, s.scope, 'all');
-    s.endpointBase = parseEndpointBase(s.endpointBase) ?? DEFAULT_BASE;
-
-    const c = s.claude;
-    c.backend = oneOf(BACKENDS, c.backend, 'subscription');
-    c.effort = oneOf(CLAUDE_EFFORTS, c.effort, 'auto');
-    c.thinking = oneOf(CLAUDE_THINKING, c.thinking, 'adaptive');
-    c.identityMode = asBool(c.identityMode, false);
-    c.useResume = asBool(c.useResume, true);
-    c.fastMode = asBool(c.fastMode, false);
-
-    const x = s.codex;
-    x.backend = oneOf(BACKENDS, x.backend, 'subscription');
-    if (x.effort === 'ultra') x.effort = 'max';
-    x.effort = oneOf(CODEX_EFFORTS, x.effort, 'auto');
-    x.serviceTier = oneOf(CODEX_TIERS, x.serviceTier, 'standard');
-    x.reasoningSummary = oneOf(CODEX_SUMMARIES, x.reasoningSummary, 'auto');
-    x.verbosity = oneOf(CODEX_VERBOSITY, x.verbosity, 'default');
+    // The input control strips a pasted API route once. A saved base may
+    // legitimately end in /v1; reloading must never strip it again.
+    s.endpointBase = parseEndpointBase(s.endpointBase, { stripRoute: false }) ?? DEFAULT_BASE;
 
     const g = s.gemini;
-    g.backend = oneOf(BACKENDS, g.backend, 'subscription');
-    g.effort = oneOf(GEMINI_EFFORTS, g.effort, 'auto');
     g.sessionMode = oneOf(GEMINI_SESSION_MODES, g.sessionMode, 'stateless');
     g.sessionTtlMinutes = sessionTtl(g.sessionTtlMinutes);
     g.diagnostics = asBool(g.diagnostics, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
     s.notices = Array.isArray(s.notices) ? [...new Set(s.notices.filter((n) => NOTICE_IDS.includes(n)))] : [];
-    const v = Number(s.settingsVersion);
+    const v = typeof s.settingsVersion === 'string' ? Number(s.settingsVersion) : s.settingsVersion;
     s.settingsVersion = Number.isInteger(v) && v > 0 ? v : 1;
     return s;
 }
@@ -284,38 +295,14 @@ export function connect(settings, $ = globalThis.jQuery ?? globalThis.$, toast =
  * @param {object} [data] ST's generate_data (include_reasoning = "Request model reasoning")
  */
 export function buildSubscriptionsBlock(s, data = {}, geminiSession = null) {
-    const c = isPlainObject(s?.claude) ? s.claude : {};
-    const x = isPlainObject(s?.codex) ? s.codex : {};
-    const g = isPlainObject(s?.gemini) ? s.gemini : {};
-    const claudeEffort = oneOf(CLAUDE_EFFORTS, c.effort, 'auto');
-    const codexEffort = oneOf(CODEX_EFFORTS, x.effort === 'ultra' ? 'max' : x.effort, 'auto');
-    const verbosity = oneOf(CODEX_VERBOSITY, x.verbosity, 'default');
-    const geminiEffort = oneOf(GEMINI_EFFORTS, g.effort, 'auto');
-    return {
+    const block = {
         // ST drops streamed reasoning while "Request model reasoning" is off,
         // so don't ask the server to stream any.
         show_reasoning: s?.showReasoning !== false && data?.include_reasoning !== false,
-        claude: {
-            backend: oneOf(BACKENDS, c.backend, 'subscription'),
-            ...(claudeEffort !== 'auto' ? { effort: claudeEffort } : {}),
-            thinking: oneOf(CLAUDE_THINKING, c.thinking, 'adaptive'),
-            identity_mode: c.identityMode === true,
-            use_resume: c.useResume !== false,
-            fast_mode: c.fastMode === true,
-        },
-        codex: {
-            backend: oneOf(BACKENDS, x.backend, 'subscription'),
-            ...(codexEffort !== 'auto' ? { effort: codexEffort } : {}),
-            service_tier: oneOf(CODEX_TIERS, x.serviceTier, 'standard'),
-            reasoning_summary: oneOf(CODEX_SUMMARIES, x.reasoningSummary, 'auto'),
-            ...(verbosity !== 'default' ? { verbosity } : {}),
-        },
-        gemini: {
-            backend: oneOf(BACKENDS, g.backend, 'subscription'),
-            ...(geminiEffort !== 'auto' ? { effort: geminiEffort } : {}),
-            ...(geminiSession ?? {}),
-        },
     };
+    for (const provider of PROVIDER_KEYS) block[provider] = providerSettings(provider, s?.[provider], true);
+    Object.assign(block.gemini, geminiSession);
+    return block;
 }
 
 /** Account settings persist this nonce; no hostname, username or transcript is sent. */
@@ -864,60 +851,41 @@ function timeoutSignal(ms) {
     return ac.signal;
 }
 
-/** Same-origin plugin route first, direct listener fallback; both failures are reported. */
-async function pluginFetch(routePath, listenerPath, settings, timeoutMs = 20000) {
-    let first;
-    try {
-        const res = await fetch(`${PLUGIN_ROUTE}${routePath}`, { signal: timeoutSignal(timeoutMs) });
-        if (res.ok) return await res.json();
-        first = `plugin route HTTP ${res.status}`;
-    } catch (err) {
-        first = `plugin route: ${errorText(err)}`;
-    }
+/** Shared bounded fallback. Authentication failures never try another origin. */
+export async function pluginFetch(routePath, listenerPath, settings, timeoutMs = 20000, { body, sameOriginHeaders, fetchImpl = globalThis.fetch } = {}) {
     const base = normalizeUrl(settings.endpointBase) || DEFAULT_BASE;
-    try {
-        const res = await fetch(`${base}${listenerPath}`, { signal: timeoutSignal(timeoutMs) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return await res.json();
-    } catch (err) {
-        throw new Error(`${first}; listener ${base}: ${errorText(err)}`);
+    const request = body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) };
+    const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
+    const errors = [];
+    for (const [url, label, requestHeaders] of [
+        [`${PLUGIN_ROUTE}${routePath}`, 'plugin route', { ...sameOriginHeaders, ...headers }],
+        [`${base}${listenerPath}`, `listener ${base}`, headers],
+    ]) {
+        try {
+            const res = await fetchImpl(url, { ...request, headers: requestHeaders, signal: timeoutSignal(timeoutMs) });
+            if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+            return await res.json();
+        } catch (err) {
+            errors.push(`${label}: ${errorText(err)}`);
+            if (err?.status === 401 || err?.status === 403) break;
+        }
     }
+    throw new Error(errors.join('; '));
 }
 
 /** Use ST's CSRF headers only on the same-origin route, never on a listener URL. */
-async function fetchGeminiSession(scope, settings, context) {
-    const request = { method: 'POST', body: JSON.stringify(scope), signal: timeoutSignal(15000) };
-    let first;
-    try {
-        const res = await fetch(`${PLUGIN_ROUTE}/gemini/session`, {
-            ...request, headers: { ...context.getRequestHeaders?.(), 'Content-Type': 'application/json' },
-        });
-        if (res.ok) return await res.json();
-        first = `plugin route HTTP ${res.status}`;
-        // An authentication failure is not a reason to try another route.
-        if (res.status === 401 || res.status === 403) throw new Error(first);
-    } catch (err) {
-        if (first?.match(/HTTP (401|403)$/u)) throw err;
-        first = first ?? `plugin route: ${errorText(err)}`;
-    }
-    const base = normalizeUrl(settings.endpointBase) || DEFAULT_BASE;
-    try {
-        const res = await fetch(`${base}/gemini/session`, {
-            ...request, signal: timeoutSignal(15000), headers: { 'Content-Type': 'application/json' },
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return await res.json();
-    } catch (err) {
-        throw new Error(`${first}; listener ${base}: ${errorText(err)}`);
-    }
+function fetchGeminiSession(scope, settings, context) {
+    return pluginFetch('/gemini/session', '/gemini/session', settings, 15000, {
+        body: scope, sameOriginHeaders: context.getRequestHeaders?.(),
+    });
 }
 
 const sessionCount = (value) => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : 'Unavailable';
 const sessionText = (value) => typeof value === 'string' && value ? value : 'Unavailable';
 const sessionDate = (value) => {
+    if (typeof value !== 'number' && typeof value !== 'string') return 'Unavailable';
     const date = new Date(value);
-    return (typeof value === 'number' || typeof value === 'string') && Number.isFinite(date.getTime())
-        ? date.toLocaleString() : 'Unavailable';
+    return Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Unavailable';
 };
 
 /** Metadata only. Missing cache telemetry must not be presented as a zero hit. */

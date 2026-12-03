@@ -64,7 +64,9 @@ changed: [CHANGELOG.md](CHANGELOG.md).
   character card is the *real* system prompt; Codex's tools are switched off.
 - **Gemini** — Antigravity's model list (Gemini 3.8/3.7/3.6 Flash, 3.1 Pro,
   each with its effort levels), long chats piped safely to the CLI, every turn
-  run by a plugin-owned agent with no tools.
+  run by a plugin-owned agent with no tools. Optional native sessions resume
+  compatible chats through `agy --conversation`, with per-request cache
+  counters and a scoped session panel. [Setup and limitations](docs/GEMINI_SESSIONS.md).
 - **Subscription only by default.** Nothing but your logins is ever billed
   unless you opt in: per provider you can switch to *Auto* or *API key only*
   (see the panel reference for what Auto means per provider). Any
@@ -180,6 +182,9 @@ Settings in the panel apply from the next message — no reconnect needed.
 | | Reasoning summary | auto / concise / detailed / none. |
 | Gemini | Backend | **Antigravity CLI only (default)** — your Google sign-in. If agy's own settings route it to a Gemini API key or relay, Subscription refuses; *Auto* runs agy as configured (a key or relay there is billed on every request) and uses a key directly only when agy is missing. *API* uses `GEMINI_API_KEY` / `GOOGLE_API_KEY` with Google's endpoint, or `GOOGLE_GEMINI_BASE_URL` for a relay. |
 | | Reasoning effort | Overrides the `-high/-medium/-low` suffix where the model offers that level (Gemini 3.1 Pro: High and Low). |
+| | Native chat sessions | **Stateless (default)** preserves existing behavior. *Adaptive* resumes an unchanged history and rebuilds when it changes. *Persistent* requires a reset on divergence. Applies to the AGY backend. |
+| | Idle session retention | 1–10,080 minutes; default 360. Retains the plugin mapping, independently of the provider's cache lifetime. Does not delete AGY history or stored session agents. |
+| | Session diagnostics | Optional metadata-only server logs. The current chat panel shows conversation ID, routing reason, last-request usage and cumulative CLI counters. *Reset session* gives the chat a new session identity. |
 | Status & quota | Refresh | Per provider and per selected backend: CLI found (with version), login state, routing, key availability, Claude 5h/7d windows (plus per-model weekly caps and Extra Usage), Codex rate limits. |
 
 Leave SillyTavern's native **Reasoning Effort** dropdown on *Auto*; the panel
@@ -191,6 +196,13 @@ Manager profile (summaries, trackers, guided generations and other quiet
 requests) do not carry the panel's settings. They get the plugin's built-in
 defaults: the subscription backend (never an API key), adaptive thinking, the
 model's default effort, fast mode off.
+
+Gemini background jobs are also **stateless by default**, so they cannot
+append to the narrative conversation. A profile can opt into its own native
+session by supplying an explicit `session_id` and a distinct `workload` in
+Include Body. Merely giving two profiles different names is insufficient.
+See [Gemini native sessions](docs/GEMINI_SESSIONS.md) for the configuration,
+cache accounting and an AGY Lens validation walkthrough.
 
 ## Endpoints
 
@@ -204,6 +216,13 @@ model's default effort, fast mode off.
 | POST | `…/{provider}/v1/chat/completions` | Same, provider forced for unknown ids |
 | POST | `…/v1/embeddings` | Always `501` |
 | GET | `http://<sillytavern>/api/plugins/subscriptions/status` | Same-origin health for the panel |
+| POST | `…/gemini/session` | Metadata for one exact session identity; no global listing or transcript |
+| POST | `…/gemini/session/reset` | Forget one session mapping; AGY history remains intact |
+
+The session routes also exist at
+`/api/plugins/subscriptions/gemini/session` and `/gemini/session/reset` under
+that plugin prefix, using SillyTavern's normal CSRF protection. Their JSON body
+is `{ "session_id": "…", "workload": "…", "session_epoch": "0" }`.
 
 Direct API users can send the `subscriptions` object shown in
 `docs/DESIGN.md`, the legacy `claude_subscription` / `codex_subscription` /
@@ -238,6 +257,7 @@ subscriptions.
 | `ST_SUBSCRIPTIONS_AGY_PATH` | – | Explicit `agy` executable (legacy name `AGY_PATH`) |
 | `ST_SUBSCRIPTIONS_AGY_SANDBOX` | `1` | `0` runs agy turns without `--sandbox` (if the sandbox fails on your OS) |
 | `ST_SUBSCRIPTIONS_AGY_TIMEOUT_MS` / `_FIRST_OUTPUT_MS` / `_IDLE_MS` | `600000` / `240000` / `120000` | agy watchdogs |
+| `ST_SUBSCRIPTIONS_AGY_INPUT_TOKENS` | Native sessions: `uncached`; stateless: legacy mapper | `uncached` adds cache reads to input for OpenAI prompt totals; `inclusive` treats input as already including cache. Explicit override applies to both AGY paths. Use the mode matching your CLI's telemetry. |
 | `ST_SUBSCRIPTIONS_GEMINI_API_KEY` / `_BASE_URL` | – | Gemini API backend |
 
 The vendors' own variables are picked up automatically for the API backends:

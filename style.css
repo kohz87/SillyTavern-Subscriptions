@@ -186,3 +186,40 @@
     padding: 2px 10px;
     font-size: 0.9em;
 }
+
+.st-subs-session-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 12px;
+}
+
+.st-subs-session-controls > b {
+    flex: 1 1 150px;
+}
+
+.st-subs-session-button {
+    margin: 0;
+    padding: 4px 8px;
+}
+
+.st-subs-session-button[aria-disabled="true"] {
+    opacity: 0.5;
+    cursor: progress;
+}
+
+.st-subs-session-box {
+    margin: 6px 0;
+    padding: 8px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 12%, transparent);
+    font-size: 0.9em;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.st-subs-session-box .st-subs-status-row > span:first-child {
+    flex: 0 1 auto;
+    white-space: normal;
+}

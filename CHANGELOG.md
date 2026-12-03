@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.2.0 — native Gemini sessions (preview)
+
+**New**
+
+- Opt-in Adaptive and Persistent sessions use AGY's native `--conversation`
+  interface with a stable isolated agent. Stateless remains the default.
+- Saved character/group chats and explicitly named auxiliary workloads have
+  independent identities. Queues serialize one session's turns; different
+  workloads can run concurrently.
+- Exact context checks rebuild changed history in Adaptive mode and return
+  a reset instruction in Persistent mode. Partial, stopped, transformed or
+  failed replies cannot become reusable checkpoints.
+- The Gemini panel shows the current native conversation ID, routing reason,
+  last-request cache/usage and cumulative CLI counters, with Refresh and
+  Reset controls. Reset epochs survive chat metadata saves.
+- Cumulative AGY usage is converted to per-request usage; completed step
+  events are deduplicated and replayed steps excluded. Native sessions use
+  uncached-input accounting by default. Optional
+  `ST_SUBSCRIPTIONS_AGY_INPUT_TOKENS=uncached|inclusive` handles other telemetry
+  conventions without inventing a CLI-version cutoff.
+
+**Preview limits**
+
+- Automated coverage uses a fake AGY CLI and real HTTP/CompletionWriter
+  paths. A live AGY/SillyTavern acceptance run remains necessary.
+- Dynamic prompts may rebuild frequently. Continue/impersonate/quiet jobs
+  stay stateless unless separately configured by their caller.
+- Retention bounds the plugin's mapping registry; it does not delete AGY's
+  own history or immutable session agent files. One ST server process must
+  own each runtime directory. See [the session guide](docs/GEMINI_SESSIONS.md).
+
 ## 3.1.0
 
 Update: restart SillyTavern (it pulls the code), then run `npm install` inside

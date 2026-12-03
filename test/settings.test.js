@@ -15,7 +15,62 @@ test('defaults when nothing is sent', () => {
     assert.equal(s.codex.serviceTier, 'standard');
     assert.equal(s.codex.reasoningSummary, 'auto');
     assert.equal(s.gemini.backend, 'subscription');
+    assert.equal(s.gemini.sessionMode, 'stateless');
+    assert.equal(s.gemini.sessionId, undefined);
+    assert.equal(s.gemini.workload, 'unspecified');
+    assert.equal(s.gemini.sessionEpoch, '0');
+    assert.equal(s.gemini.sessionTtlMinutes, 360);
+    assert.equal(s.gemini.diagnostics, false);
     assert.deepEqual(s.stops, []);
+});
+
+test('Gemini sessions are explicit namespaced options with exact identity preservation', () => {
+    const identity = '["account-1","character", "chat-2"]';
+    const gemini = extractRequestSettings({ subscriptions: { gemini: {
+        session_mode: 'adaptive', session_id: identity, workload: 'narrative',
+        session_epoch: 'reset-2', session_ttl_minutes: 60, diagnostics: true,
+    } } }).gemini;
+    assert.deepEqual(gemini, {
+        backend: 'subscription', effort: undefined, sessionMode: 'adaptive', sessionId: identity,
+        workload: 'narrative', sessionEpoch: 'reset-2', sessionTtlMinutes: 60, diagnostics: true,
+    });
+    const topLevel = extractRequestSettings({ session_mode: 'persistent', session_id: 'shared', workload: 'narrative', diagnostics: true }).gemini;
+    assert.equal(topLevel.sessionMode, 'stateless');
+    assert.equal(topLevel.sessionId, undefined);
+    assert.equal(topLevel.diagnostics, false);
+});
+
+test('Gemini session validation rejects bad identity and keeps safe defaults', () => {
+    for (const id of ['', '  ', true, {}, [], 'x'.repeat(2049), 'bad\nidentity', 'bad\u007fidentity']) {
+        assert.equal(extractRequestSettings({ subscriptions: { gemini: { session_mode: 'persistent', session_id: id } } }).gemini.sessionId, undefined);
+    }
+    const max = 'x'.repeat(2048);
+    assert.equal(extractRequestSettings({ subscriptions: { gemini: { session_id: max } } }).gemini.sessionId, max);
+    const bad = extractRequestSettings({ subscriptions: { gemini: {
+        session_mode: 'PERSISTENT', workload: 'x'.repeat(97), session_epoch: {}, diagnostics: 'true', session_ttl_minutes: 0,
+    } } }).gemini;
+    assert.equal(bad.sessionMode, 'stateless');
+    assert.equal(bad.workload, 'unspecified');
+    assert.equal(bad.sessionEpoch, '0');
+    assert.equal(bad.diagnostics, false);
+    assert.equal(bad.sessionTtlMinutes, 360);
+    for (const ttl of [-1, 0, 10081, 1.5, Infinity, NaN, '60', null, true]) {
+        assert.equal(extractRequestSettings({ subscriptions: { gemini: { session_ttl_minutes: ttl } } }).gemini.sessionTtlMinutes, 360);
+    }
+    for (const ttl of [1, 60, 10080]) {
+        assert.equal(extractRequestSettings({ subscriptions: { gemini: { session_ttl_minutes: ttl } } }).gemini.sessionTtlMinutes, ttl);
+    }
+});
+
+test('unified Gemini session settings override legacy fields without losing explicit auxiliary workloads', () => {
+    const s = extractRequestSettings({
+        gemini_subscription: { session_mode: 'persistent', session_id: 'old', workload: 'npc-extraction', session_epoch: 'legacy' },
+        subscriptions: { gemini: { session_mode: 'adaptive', session_id: 'profile-task', session_epoch: 'new' } },
+    }).gemini;
+    assert.equal(s.sessionMode, 'adaptive');
+    assert.equal(s.sessionId, 'profile-task');
+    assert.equal(s.workload, 'npc-extraction');
+    assert.equal(s.sessionEpoch, 'new');
 });
 
 test('reads the unified subscriptions namespace', () => {

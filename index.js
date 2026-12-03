@@ -36,8 +36,8 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.1.0';
-export const SETTINGS_VERSION = 3;
+export const UI_VERSION = '3.2.0';
+export const SETTINGS_VERSION = 4;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
 const MODULE = 'subscriptions';
@@ -57,6 +57,9 @@ export const CODEX_TIERS = ['standard', 'priority', 'ultrafast'];
 export const CODEX_SUMMARIES = ['auto', 'concise', 'detailed', 'none'];
 export const CODEX_VERBOSITY = ['default', 'low', 'medium', 'high'];
 export const GEMINI_EFFORTS = ['auto', 'low', 'medium', 'high'];
+export const GEMINI_SESSION_MODES = ['stateless', 'adaptive', 'persistent'];
+export const GEMINI_SESSION_TTL_MINUTES = 360;
+export const GEMINI_SESSION_EPOCH_KEY = 'subscriptions_gemini_session_epoch';
 
 // One-time panel notices (dismissible, persisted until dismissed).
 export const NOTICE_IDS = ['customKeyPlaceholder', 'fastModeCost'];
@@ -68,7 +71,10 @@ export const defaultSettings = {
     showReasoning: true,
     claude: { backend: 'subscription', effort: 'auto', thinking: 'adaptive', identityMode: false, useResume: true, fastMode: false },
     codex: { backend: 'subscription', effort: 'auto', serviceTier: 'standard', reasoningSummary: 'auto', verbosity: 'default' },
-    gemini: { backend: 'subscription', effort: 'auto' },
+    gemini: {
+        backend: 'subscription', effort: 'auto', sessionMode: 'stateless',
+        sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
+    },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
 };
@@ -81,6 +87,10 @@ const asBool = (value, fallback) => (typeof value === 'boolean' ? value : fallba
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const str = (v) => (typeof v === 'string' && v.trim() ? v : undefined);
 const triState = (v) => (v === true ? true : (v === false ? false : null));
+const sessionString = (v, maxLength) => typeof v === 'string' && v.trim().length > 0
+    && v.length <= maxLength && !/[\u0000-\u001f\u007f]/u.test(v) ? v : undefined;
+const sessionTtl = (v) => Number.isInteger(v) && v >= 1 && v <= 10080 ? v : GEMINI_SESSION_TTL_MINUTES;
+const sessionNonce = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(v) ? v : undefined;
 
 function addNotice(s, id) {
     if (!s.notices.includes(id)) s.notices.push(id);
@@ -182,6 +192,10 @@ export function normalizeSettings(s) {
     const g = s.gemini;
     g.backend = oneOf(BACKENDS, g.backend, 'subscription');
     g.effort = oneOf(GEMINI_EFFORTS, g.effort, 'auto');
+    g.sessionMode = oneOf(GEMINI_SESSION_MODES, g.sessionMode, 'stateless');
+    g.sessionTtlMinutes = sessionTtl(g.sessionTtlMinutes);
+    g.diagnostics = asBool(g.diagnostics, false);
+    g.clientId = sessionNonce(g.clientId) ?? '';
 
     s.notices = Array.isArray(s.notices) ? [...new Set(s.notices.filter((n) => NOTICE_IDS.includes(n)))] : [];
     const v = Number(s.settingsVersion);
@@ -269,7 +283,7 @@ export function connect(settings, $ = globalThis.jQuery ?? globalThis.$, toast =
  * @param {object} s panel settings
  * @param {object} [data] ST's generate_data (include_reasoning = "Request model reasoning")
  */
-export function buildSubscriptionsBlock(s, data = {}) {
+export function buildSubscriptionsBlock(s, data = {}, geminiSession = null) {
     const c = isPlainObject(s?.claude) ? s.claude : {};
     const x = isPlainObject(s?.codex) ? s.codex : {};
     const g = isPlainObject(s?.gemini) ? s.gemini : {};
@@ -299,8 +313,118 @@ export function buildSubscriptionsBlock(s, data = {}) {
         gemini: {
             backend: oneOf(BACKENDS, g.backend, 'subscription'),
             ...(geminiEffort !== 'auto' ? { effort: geminiEffort } : {}),
+            ...(geminiSession ?? {}),
         },
     };
+}
+
+/** Account settings persist this nonce; no hostname, username or transcript is sent. */
+export function createGeminiSessionNonce(context, cryptoApi = globalThis.crypto) {
+    try {
+        if (typeof cryptoApi?.randomUUID === 'function') return sessionNonce(cryptoApi.randomUUID()) ?? null;
+        // getRandomValues is also available on HTTP installations where randomUUID
+        // and subtle.digest may not be. Never fall back to a weak/truncated hash.
+        if (typeof cryptoApi?.getRandomValues === 'function') {
+            const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            const h = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+            return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+        }
+        return typeof context?.uuidv4 === 'function' ? sessionNonce(context.uuidv4()) ?? null : null;
+    } catch { return null; }
+}
+
+/**
+ * Exact identity of an ST chat: per-account nonce + character avatar/group +
+ * actual chat file id. Character array indexes, display names and timestamps
+ * are deliberately not substitutes for a missing chat identity.
+ */
+export function geminiChatIdentity(context, clientId) {
+    if (!sessionNonce(clientId)) return null;
+    const chatId = sessionString(context?.chatId, 2048);
+    if (!chatId) return null;
+    const group = context?.groupId;
+    const isGroup = group !== null && group !== undefined && group !== '';
+    let owner;
+    if (isGroup) {
+        owner = typeof group === 'number' && Number.isSafeInteger(group) && group >= 0
+            ? String(group) : sessionString(group, 2048);
+    } else {
+        owner = sessionString(context?.characters?.[context?.characterId]?.avatar, 2048);
+    }
+    if (!owner) return null;
+    const identity = JSON.stringify(['st-gemini-v1', clientId, isGroup ? 'group' : 'character', owner, chatId]);
+    return identity.length <= 2048 ? identity : null;
+}
+
+export function geminiSessionScope(settings, context) {
+    const identity = geminiChatIdentity(context, settings?.gemini?.clientId);
+    const rawEpoch = context?.chatMetadata?.[GEMINI_SESSION_EPOCH_KEY];
+    const epoch = rawEpoch === undefined ? '0' : sessionString(rawEpoch, 96);
+    return identity && epoch ? { session_id: identity, workload: 'narrative', session_epoch: epoch } : null;
+}
+
+/** Read the original per-request Include Body before replacing our namespaces. */
+export function readGeminiSessionConfig(text, yaml) {
+    try {
+        const source = String(text ?? '').trim();
+        if (!source) return null;
+        const doc = typeof yaml?.parse === 'function'
+            ? yaml.parse(source, { uniqueKeys: false, logLevel: 'error' }) : JSON.parse(source);
+        const body = Array.isArray(doc)
+            ? Object.assign({}, ...doc.filter(isPlainObject)) : (isPlainObject(doc) ? doc : {});
+        const unified = isPlainObject(body.subscriptions?.gemini) ? body.subscriptions.gemini : {};
+        const legacy = isPlainObject(body.gemini_subscription) ? body.gemini_subscription : {};
+        const config = { ...legacy, ...unified };
+        return Object.keys(config).some((k) => k.startsWith('session_') || k === 'workload' || k === 'diagnostics') ? config : null;
+    } catch { return null; }
+}
+
+/**
+ * Only ST's normal narrative request kinds receive the current chat identity.
+ * Quiet/impersonation/continue/unknown requests cannot accidentally resume it.
+ * Explicit auxiliary workloads keep their own namespace; profile requests that
+ * bypass CHAT_COMPLETION_SETTINGS_READY are never modified by this extension.
+ */
+export function buildGeminiSessionOptions(settings, data = {}, context = {}, manual = null) {
+    const g = isPlainObject(settings?.gemini) ? settings.gemini : {};
+    const base = {
+        session_mode: 'stateless', workload: 'unspecified',
+        session_ttl_minutes: sessionTtl(g.sessionTtlMinutes), diagnostics: g.diagnostics === true,
+    };
+    if (manual) {
+        const workload = sessionString(manual.workload, 96);
+        const id = sessionString(manual.session_id, 2048);
+        if (workload && workload !== 'narrative' && workload !== 'unspecified'
+            && id && GEMINI_SESSION_MODES.includes(manual.session_mode)) {
+            return {
+                session_mode: manual.session_mode, session_id: id, workload,
+                session_epoch: sessionString(manual.session_epoch, 96) ?? '0',
+                session_ttl_minutes: sessionTtl(manual.session_ttl_minutes ?? base.session_ttl_minutes),
+                diagnostics: asBool(manual.diagnostics, base.diagnostics),
+            };
+        }
+        // An incomplete auxiliary configuration must not borrow the narrative
+        // identity just because an extension happened to request type=normal.
+        if ((manual.workload !== undefined && manual.workload !== 'narrative')
+            || (manual.session_id !== undefined && manual.workload === undefined)) return base;
+    }
+    if (!['normal', 'swipe', 'regenerate'].includes(data.type) || (data.n !== undefined && data.n !== 1)) return base;
+    const mode = oneOf(GEMINI_SESSION_MODES, g.sessionMode, 'stateless');
+    const scope = geminiSessionScope(settings, context);
+    if (mode === 'stateless' || g.backend === 'api' || !scope) return base;
+    return { ...base, session_mode: mode, ...scope };
+}
+
+/** Shared by the ready-event hook and tests; does not touch other connections. */
+export function injectRequestSettings(data, settings, context, yaml) {
+    if (!settings?.enabled || !data || data.chat_completion_source !== 'custom'
+        || !isOurEndpoint(data.custom_url, settings)) return false;
+    const manual = readGeminiSessionConfig(data.custom_include_body, yaml);
+    const session = buildGeminiSessionOptions(settings, data, context, manual);
+    data.custom_include_body = mergeIncludeBody(data.custom_include_body, buildSubscriptionsBlock(settings, data, session), yaml);
+    return true;
 }
 
 export const STALE_KEYS = ['subscriptions', 'claude_subscription', 'codex_subscription', 'gemini_subscription'];
@@ -760,6 +884,71 @@ async function pluginFetch(routePath, listenerPath, settings, timeoutMs = 20000)
     }
 }
 
+/** Use ST's CSRF headers only on the same-origin route, never on a listener URL. */
+async function fetchGeminiSession(scope, settings, context) {
+    const request = { method: 'POST', body: JSON.stringify(scope), signal: timeoutSignal(15000) };
+    let first;
+    try {
+        const res = await fetch(`${PLUGIN_ROUTE}/gemini/session`, {
+            ...request, headers: { ...context.getRequestHeaders?.(), 'Content-Type': 'application/json' },
+        });
+        if (res.ok) return await res.json();
+        first = `plugin route HTTP ${res.status}`;
+        // An authentication failure is not a reason to try another route.
+        if (res.status === 401 || res.status === 403) throw new Error(first);
+    } catch (err) {
+        if (first?.match(/HTTP (401|403)$/u)) throw err;
+        first = first ?? `plugin route: ${errorText(err)}`;
+    }
+    const base = normalizeUrl(settings.endpointBase) || DEFAULT_BASE;
+    try {
+        const res = await fetch(`${base}/gemini/session`, {
+            ...request, signal: timeoutSignal(15000), headers: { 'Content-Type': 'application/json' },
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.json();
+    } catch (err) {
+        throw new Error(`${first}; listener ${base}: ${errorText(err)}`);
+    }
+}
+
+const sessionCount = (value) => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : 'Unavailable';
+const sessionText = (value) => typeof value === 'string' && value ? value : 'Unavailable';
+const sessionDate = (value) => {
+    const date = new Date(value);
+    return (typeof value === 'number' || typeof value === 'string') && Number.isFinite(date.getTime())
+        ? date.toLocaleString() : 'Unavailable';
+};
+
+/** Metadata only. Missing cache telemetry must not be presented as a zero hit. */
+export function geminiSessionRows(session) {
+    if (!isPlainObject(session)) return [];
+    const rows = [
+        ['Native conversation', sessionText(session.conversationId)],
+        ['State', session.expired ? 'Expired (reset or Adaptive rebuild required)' : sessionText(session.state ?? session.status)],
+        ['Completed turns', sessionCount(session.turnCount ?? session.turns)],
+        ['Last action', sessionText(session.lastAction)],
+        ['Last reason', sessionText(session.lastReason)],
+        ['Created', sessionDate(session.createdAt)],
+        ['Updated', sessionDate(session.updatedAt)],
+        ['Retention expires', sessionDate(session.expiresAt)],
+    ];
+    const totals = session.cumulativeUsage ?? session.usage;
+    for (const [key, label] of [
+        ['input_tokens', 'CLI totals: input tokens'], ['cache_read_tokens', 'CLI totals: cache read tokens'],
+        ['output_tokens', 'CLI totals: output tokens'], ['thinking_tokens', 'CLI totals: thinking tokens'],
+    ]) rows.push([label, sessionCount(totals?.[key])]);
+    if (isPlainObject(session.lastUsage)) {
+        rows.push(['Last request prompt tokens', sessionCount(session.lastUsage.prompt_tokens)]);
+        rows.push(['Last request cache read tokens', sessionCount(session.lastUsage.prompt_tokens_details?.cached_tokens)]);
+        rows.push(['Last request completion tokens', sessionCount(session.lastUsage.completion_tokens)]);
+        rows.push(['Last request reasoning tokens', sessionCount(session.lastUsage.completion_tokens_details?.reasoning_tokens)]);
+    }
+    if (session.usageSource) rows.push(['Usage source', sessionText(session.usageSource)]);
+    if (session.usageWarning) rows.push(['Usage note', sessionText(session.usageWarning)]);
+    return rows;
+}
+
 // ── Settings UI helpers ──
 
 function makeSelectRow(labelText, id, values, current, onChange, labels = {}) {
@@ -906,18 +1095,113 @@ function boot() {
     let statusBusy = false;
     let lastStatus = null;
     let lastQuota = null;
+    let sessionGen = 0;
+    let sessionInspected = false;
+    let sessionResetBusy = false;
 
     function onSettingsReady(data) {
         try {
             if (disposed) return;
             const settings = getSettings();
-            if (!settings.enabled) return;
-            if (!data || data.chat_completion_source !== 'custom') return;
-            if (!isOurEndpoint(data.custom_url, settings)) return;
-            data.custom_include_body = mergeIncludeBody(data.custom_include_body, buildSubscriptionsBlock(settings, data), yamlLib());
+            injectRequestSettings(data, settings, globalThis.SillyTavern.getContext(), yamlLib());
         } catch (err) {
             console.error(`${TAG} failed to inject settings`, err);
         }
+    }
+
+    function currentGeminiScope() {
+        return geminiSessionScope(getSettings(), globalThis.SillyTavern.getContext());
+    }
+
+    async function refreshGeminiSession() {
+        const box = document.getElementById('st_subs_gemini_session');
+        if (!box || disposed) return;
+        sessionInspected = true;
+        const gen = ++sessionGen;
+        const settings = getSettings();
+        const current = globalThis.SillyTavern.getContext();
+        const scope = geminiSessionScope(settings, current);
+        box.removeAttribute('aria-busy');
+        if (!settings.enabled || settings.gemini.sessionMode === 'stateless') {
+            box.textContent = 'Session reuse is off. Choose Adaptive or Persistent to keep a native Antigravity conversation for this chat.';
+            return;
+        }
+        if (settings.gemini.backend === 'api') {
+            box.textContent = 'Native sessions apply to the Antigravity CLI backend. The API backend sends the full chat normally.';
+            return;
+        }
+        if (!scope) {
+            box.textContent = 'A reliable saved chat identity is unavailable. Requests stay stateless. Open a character or group chat; if the problem persists, save the chat and reload.';
+            return;
+        }
+        box.textContent = 'Checking this chat’s native session…';
+        box.setAttribute('aria-busy', 'true');
+        try {
+            const result = await fetchGeminiSession(scope, settings, current);
+            if (gen !== sessionGen || disposed || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
+            box.replaceChildren();
+            if (!result?.session) {
+                box.textContent = 'No retained native session for this chat. The next supported narrative request will start one.';
+                return;
+            }
+            for (const [label, value] of geminiSessionRows(result.session)) box.append(row(label, value));
+        } catch (err) {
+            if (gen !== sessionGen || disposed || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
+            box.textContent = `Session details unavailable: ${errorText(err)}`;
+        } finally {
+            if (gen === sessionGen) box.removeAttribute('aria-busy');
+        }
+    }
+
+    async function resetGeminiSession() {
+        if (disposed || sessionResetBusy) return;
+        const current = globalThis.SillyTavern.getContext();
+        const settings = getSettings();
+        const identity = geminiChatIdentity(current, settings.gemini.clientId);
+        const epoch = createGeminiSessionNonce(current);
+        if (!identity || !epoch || !isPlainObject(current.chatMetadata) || typeof current.saveMetadata !== 'function') {
+            toast?.error?.('Cannot reset without a saved chat identity and metadata support. Open and save a character or group chat first.', 'Subscriptions');
+            return;
+        }
+        sessionResetBusy = true;
+        ++sessionGen;
+        const reset = document.getElementById('st_subs_gemini_session_reset');
+        reset?.setAttribute('aria-disabled', 'true');
+        // A new epoch is independent of the old mapping. A request already in
+        // flight can finish, but cannot reattach its conversation after reset.
+        current.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = epoch;
+        try {
+            await current.saveMetadata();
+            if (disposed) return;
+            const active = globalThis.SillyTavern.getContext();
+            if (geminiChatIdentity(active, settings.gemini.clientId) !== identity) {
+                toast?.warning?.('The chat changed while its reset was being saved. Reopen the original chat and check the session before continuing.', 'Subscriptions');
+                return;
+            }
+            toast?.success?.('The next narrative request will start a new native conversation. Existing Antigravity history is retained by the CLI.', 'Subscriptions');
+            await refreshGeminiSession();
+        } catch (err) {
+            // Keep the new epoch in memory: reverting it could resume an old
+            // conversation after the user explicitly requested a reset.
+            toast?.error?.(`The session was reset in this tab, but chat metadata could not be saved: ${errorText(err)}. Save the chat before reloading.`, 'Subscriptions');
+        } finally {
+            sessionResetBusy = false;
+            reset?.setAttribute('aria-disabled', 'false');
+        }
+    }
+
+    function onChatChanged() {
+        ++sessionGen;
+        const box = document.getElementById('st_subs_gemini_session');
+        if (box) {
+            box.removeAttribute('aria-busy');
+            box.textContent = 'Current chat changed. Refresh to inspect its native session.';
+        }
+        if (sessionInspected) void refreshGeminiSession();
+    }
+
+    function onGenerationEnded() {
+        if (sessionInspected && getSettings().gemini.sessionMode !== 'stateless') void refreshGeminiSession();
     }
 
     function renderBadges(settings) {
@@ -1060,7 +1344,7 @@ function boot() {
         });
         content.append(endpointLabel, endpointInput, endpointHelp);
 
-        content.append(makeCheckboxRow('Enabled (inject these settings into requests to the proxy)', 'stSubsEnabled', settings.enabled, (v) => { settings.enabled = v; saveSettingsDebounced(); }));
+        content.append(makeCheckboxRow('Enabled (inject these settings into requests to the proxy)', 'stSubsEnabled', settings.enabled, (v) => { settings.enabled = v; saveSettingsDebounced(); if (sessionInspected) void refreshGeminiSession(); }));
         content.append(makeCheckboxRow('Show reasoning (collapsible thinking box, all providers)', 'stSubsShowReasoning', settings.showReasoning, (v) => { settings.showReasoning = v; saveSettingsDebounced(); }));
         content.append(makeHelp(
             'Display toggle only — it does not change whether a model thinks. ON: thinking summaries stream into SillyTavern\'s ' +
@@ -1159,7 +1443,7 @@ function boot() {
         // ── Gemini ──
         const gemini = makeDrawer(content, 'Gemini — Google Antigravity', 'gemini');
         {
-            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); onBackendChange(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
+            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); onBackendChange(); if (sessionInspected) void refreshGeminiSession(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
             gemini.append(l, s);
             gemini.append(makeHelp(
                 'Subscription runs agy on your Google sign-in. If agy\'s own settings.json routes it to a Gemini API key or a ' +
@@ -1173,6 +1457,62 @@ function boot() {
             const [el2, es] = makeSelectRow('Reasoning effort', 'stSubsGeminiEffort', GEMINI_EFFORTS, settings.gemini.effort, (v) => { settings.gemini.effort = oneOf(GEMINI_EFFORTS, v, 'auto'); saveSettingsDebounced(); }, { auto: 'Auto (from the model name, e.g. …-high)', low: 'Low (fastest)', medium: 'Medium', high: 'High (deepest)' });
             gemini.append(el2, es);
             gemini.append(makeHelp('Antigravity encodes effort in the model id (gemini-3.8-flash-high). Setting it here overrides that suffix where the model offers the level — Gemini 3.1 Pro has High and Low only; an unavailable level is rejected with the list of real ones.'));
+
+            const [sessionLabel, sessionSelect] = makeSelectRow('Native chat sessions', 'stSubsGeminiSessionMode', GEMINI_SESSION_MODES, settings.gemini.sessionMode, (v) => {
+                settings.gemini.sessionMode = oneOf(GEMINI_SESSION_MODES, v, 'stateless');
+                saveSettingsDebounced();
+                void refreshGeminiSession();
+            }, { stateless: 'Off (fresh conversation per request) — default', adaptive: 'Adaptive (resume compatible turns; rebuild when context changes)', persistent: 'Persistent (reject incompatible context until reset)' });
+            gemini.append(sessionLabel, sessionSelect);
+            gemini.append(makeHelp(
+                'Adaptive reuses this chat’s native Antigravity conversation when the previous context still matches; edits, swipes, ' +
+                'changed prompts or trimmed history can require a fresh conversation. Persistent stops on an incompatible change, ' +
+                'so reset the session when you want to rebuild it. Cache reuse is controlled by Antigravity and is not guaranteed.',
+            ));
+            gemini.append(makeHelp(
+                'Each saved character or group chat has its own session. Continue, impersonation and quiet/background generations ' +
+                'stay stateless unless the caller explicitly supplies a separate auxiliary session. Connection Manager profiles ' +
+                'need their own explicit session settings; they do not inherit this chat’s identity.',
+            ));
+            const ttlLabel = el('label', 'st-subs-label', 'Idle session retention (minutes)');
+            ttlLabel.htmlFor = 'stSubsGeminiSessionTtl';
+            const ttlInput = document.createElement('input');
+            ttlInput.id = 'stSubsGeminiSessionTtl';
+            ttlInput.className = 'text_pole';
+            ttlInput.type = 'number';
+            ttlInput.min = '1';
+            ttlInput.max = '10080';
+            ttlInput.step = '1';
+            ttlInput.value = String(settings.gemini.sessionTtlMinutes);
+            ttlInput.addEventListener('change', () => {
+                const value = ttlInput.valueAsNumber;
+                const valid = Number.isInteger(value) && value >= 1 && value <= 10080;
+                ttlInput.classList.toggle('st-subs-invalid', !valid);
+                ttlInput.setAttribute('aria-invalid', valid ? 'false' : 'true');
+                if (!valid) return;
+                settings.gemini.sessionTtlMinutes = value;
+                saveSettingsDebounced();
+            });
+            gemini.append(ttlLabel, ttlInput, makeHelp('1–10,080 minutes; default 360. This controls how long the plugin keeps an idle session mapping, not Antigravity’s cache lifetime. It does not delete CLI history.'));
+            gemini.append(makeCheckboxRow('Enable session diagnostics (metadata only)', 'stSubsGeminiDiagnostics', settings.gemini.diagnostics, (v) => {
+                settings.gemini.diagnostics = v;
+                saveSettingsDebounced();
+            }));
+
+            const sessionHeader = el('div', 'st-subs-session-controls');
+            sessionHeader.append(el('b', null, 'Current chat session'));
+            const sessionRefresh = makeButton('st-subs-session-button', 'Refresh', 'Refresh the current Gemini session');
+            sessionRefresh.addEventListener('click', () => { void refreshGeminiSession(); });
+            const sessionReset = makeButton('st-subs-session-button', 'Reset session', 'Start a new native conversation for the current chat');
+            sessionReset.id = 'st_subs_gemini_session_reset';
+            sessionReset.setAttribute('aria-disabled', 'false');
+            sessionReset.addEventListener('click', () => { void resetGeminiSession(); });
+            sessionHeader.append(sessionRefresh, sessionReset);
+            const sessionBox = el('div', 'st-subs-session-box', 'Refresh to inspect this chat’s native conversation, usage counters and last routing decision.');
+            sessionBox.id = 'st_subs_gemini_session';
+            sessionBox.setAttribute('aria-live', 'polite');
+            gemini.append(sessionHeader, sessionBox, makeHelp('Only session metadata is shown here. Missing usage is marked Unavailable; zero cache reads means a reported zero. CLI totals and last-request usage can use different accounting scopes. Use the native conversation ID to find its history in Antigravity or agy-lens.'));
+            gemini.previousElementSibling?.addEventListener('click', () => { if (!sessionInspected) void refreshGeminiSession(); });
         }
 
         // ── Status & quota ──
@@ -1203,14 +1543,19 @@ function boot() {
 
     const before = JSON.stringify(extensionSettings[MODULE] ?? null);
     const settings = getSettings();
+    if (!settings.gemini.clientId) settings.gemini.clientId = createGeminiSessionNonce(ctx) ?? '';
     if (JSON.stringify(settings) !== before) saveSettingsDebounced();
 
     const drawer = addExtensionSettings(settings);
     eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
+    if (eventTypes.CHAT_CHANGED) eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
+    if (eventTypes.GENERATION_ENDED) eventSource.on(eventTypes.GENERATION_ENDED, onGenerationEnded);
 
     self.dispose = () => {
         disposed = true;
         try { eventSource.removeListener?.(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady); } catch { /* ignore */ }
+        try { if (eventTypes.CHAT_CHANGED) eventSource.removeListener?.(eventTypes.CHAT_CHANGED, onChatChanged); } catch { /* ignore */ }
+        try { if (eventTypes.GENERATION_ENDED) eventSource.removeListener?.(eventTypes.GENERATION_ENDED, onGenerationEnded); } catch { /* ignore */ }
         drawer.remove();
     };
     console.log(`${TAG} UI extension v${UI_VERSION} loaded from ${here}`);

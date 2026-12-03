@@ -71,6 +71,20 @@ the start of every request, or an always-present assistant prefill prevents
 an exact append-only match. A new conversation ID on those turns is expected.
 Session support does not guarantee a particular cache-hit rate.
 
+### Diagnose repeated history changes
+
+Enable session diagnostics, keep Adaptive selected, and inspect the ST server
+log for `[subscriptions/gemini] context mismatch`. This reports the old/new
+message counts, expected position of the previous assistant reply, positions
+where its exact text is found, and up to 12 changed message indices. The
+`kind` field distinguishes content changes, metadata-only changes, role
+changes, missing messages and exact matches found elsewhere. Indices are
+zero-based; a match elsewhere can be a duplicate, not necessarily movement.
+Character counts measure text length, not tokens. Checkpoints written before
+this diagnostic update omit old role/length information; one successful new
+turn populates it. These details do not change the existing exact-match reuse
+policy. No prompt text, reply text or content hashes are printed.
+
 ## Separate narrative and extension jobs
 
 The panel identifies a narrative session using a saved random namespace in

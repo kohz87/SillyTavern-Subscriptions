@@ -21,6 +21,13 @@ const SNAPSHOTS = [
     { input_tokens: 27820, output_tokens: 163, thinking_tokens: 148, cache_read_tokens: 42533, total_tokens: 27983 },
 ];
 const REPLIES = ['First reply.', 'Second reply.', 'Third reply.'];
+// Supplied chat -> extension -> chat -> extension cumulative CLI telemetry.
+const SHARED_SNAPSHOTS = [
+    { input_tokens: 23187, output_tokens: 93, thinking_tokens: 71, cache_read_tokens: 0, total_tokens: 23280 },
+    { input_tokens: 25570, output_tokens: 213, thinking_tokens: 157, cache_read_tokens: 21138, total_tokens: 25783 },
+    { input_tokens: 27975, output_tokens: 312, thinking_tokens: 234, cache_read_tokens: 42610, total_tokens: 28287 },
+    { input_tokens: 30364, output_tokens: 426, thinking_tokens: 314, cache_read_tokens: 64438, total_tokens: 30790 },
+];
 
 const FAKE_CLI = String.raw`
 import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -40,14 +47,14 @@ const out = (event) => process.stdout.write(JSON.stringify(event) + '\n');
 const requestedId = opt('--conversation');
 const id = config.wrongId ? 'wrong-' + randomUUID() : requestedId || 'native-' + randomUUID();
 const index = config.turn || 0;
-const snapshots = [
+const snapshots = config.snapshots ?? [
     { input_tokens: 23176, output_tokens: 68, thinking_tokens: 63, cache_read_tokens: 0, total_tokens: 23244 },
     { input_tokens: 25504, output_tokens: 124, thinking_tokens: 114, cache_read_tokens: 21127, total_tokens: 25628 },
     { input_tokens: 27820, output_tokens: 163, thinking_tokens: 148, cache_read_tokens: 42533, total_tokens: 27983 },
 ];
 const cumulative = snapshots[index];
 const usage = Object.fromEntries(Object.entries(cumulative).map(([key, value]) => [key, value - (snapshots[index - 1]?.[key] || 0)]));
-const response = config.response ?? ['First reply.', 'Second reply.', 'Third reply.'][index];
+const response = config.response ?? ['First reply.', 'Second reply.', 'Third reply.'][index] ?? 'Another reply.';
 const step = (step_index, data) => out({ event: 'step_update', step_update: { conversation_id: id, step_index, ...data } });
 if (config.emptyError) {
     out({ event: 'result', result: { conversation_id: '', status: 'ERROR', error: 'Original upstream problem' } });
@@ -339,6 +346,93 @@ test('native chat returns per-turn JSON/SSE usage and resumes across an unrelate
     assert.equal(thirdState.conversationId, firstState.conversationId);
     assert.equal(thirdState.turnCount, 3);
     assert.deepEqual(thirdState.cumulativeUsage, SNAPSHOTS[2]);
+});
+
+test('Shared chat -> extension -> rewritten chat -> extension keeps one native ID and per-request cache accounting', async () => {
+    const manager = isolatedRegistry();
+    const identity = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0', sessionMode: 'shared' };
+    const requests = [
+        { workload: 'narrative', messages: INITIAL_MESSAGES, response: 'The door opens.' },
+        { workload: 'extension', messages: [{ role: 'system', content: 'Return only JSON.' }, { role: 'user', content: 'Extract names: Alice, Bob, Charlie.' }], response: '["Alice","Bob","Charlie"]' },
+        { workload: 'narrative', messages: [
+            { role: 'system', content: 'Current world state: the door is closed again.' },
+            { role: 'user', content: 'The previous temporary injection is gone.' },
+            { role: 'assistant', content: 'Earlier edited reply.' },
+            { role: 'user', content: 'Now inspect record 501.' },
+        ], response: 'Record 501 describes the room.' },
+        { workload: 'extension', messages: [{ role: 'system', content: 'Return only JSON.' }, { role: 'user', content: 'Extract the current room from this passage: a blue room.' }], response: '{"room":"blue"}' },
+    ];
+    const expectedUsage = [
+        { prompt_tokens: 23187, completion_tokens: 93, total_tokens: 23280, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 71 } },
+        { prompt_tokens: 23521, completion_tokens: 120, total_tokens: 23641, prompt_tokens_details: { cached_tokens: 21138 }, completion_tokens_details: { reasoning_tokens: 86 } },
+        { prompt_tokens: 23877, completion_tokens: 99, total_tokens: 23976, prompt_tokens_details: { cached_tokens: 21472 }, completion_tokens_details: { reasoning_tokens: 77 } },
+        { prompt_tokens: 24217, completion_tokens: 114, total_tokens: 24331, prompt_tokens_details: { cached_tokens: 21828 }, completion_tokens_details: { reasoning_tokens: 80 } },
+    ];
+    let nativeId;
+    let agentMd;
+    for (const [turn, request] of requests.entries()) {
+        configure({ snapshots: SHARED_SNAPSHOTS, turn, response: request.response, replay: turn > 0, omitStepUsage: turn === 2 });
+        const settings = settingsFor({ ...identity, workload: request.workload }, {
+            sessionMode: 'shared', sessionTtlMinutes: 30, sessionMaxTurns: 32,
+        });
+        // These are local output controls, not a different native runtime.
+        settings.stops = request.workload === 'narrative' ? ['<story-end>'] : ['<json-end>'];
+        const out = await chat(request.messages, settings, { stream: turn % 2 === 1, stops: settings.stops });
+        assert.equal(out.res.statusCode, 200);
+        const usage = out.res.body?.usage ?? streamPayloads(out.res).find((entry) => entry?.usage)?.usage;
+        assert.deepEqual(usage, expectedUsage[turn]);
+        assert.equal(out.writer.text, request.response);
+        const state = manager.inspect(identity);
+        assert.equal(state.state, 'ready');
+        assert.equal(state.mode, 'shared');
+        assert.equal(state.contextPolicy, 'request-snapshot');
+        assert.equal(state.lastWorkload, request.workload);
+        assert.equal(state.turnCount, turn + 1);
+        assert.equal(state.lastAction, turn ? 'resume' : 'new');
+        assert.equal(state.lastReason, turn ? 'shared_session' : 'new_session');
+        assert.deepEqual(state.cumulativeUsage, SHARED_SNAPSHOTS[turn]);
+        const run = runs().at(-1);
+        for (const message of request.messages) assert.ok(run.prompt.includes(message.content), 'the entire current task reaches AGY');
+        assert.match(run.prompt, /Earlier auxiliary tasks and outputs are not narrative events/);
+        if (turn === 0) { nativeId = state.conversationId; agentMd = run.agentMd; }
+        else {
+            assert.equal(state.conversationId, nativeId);
+            assert.equal(run.args[run.args.indexOf('--conversation') + 1], nativeId);
+            assert.equal(run.agentMd, agentMd);
+        }
+        assert.doesNotMatch(run.agentMd, /Stay in character|Extract names|door is closed|current room/);
+        assert.equal(manager.inspect({ ...identity, workload: 'another-extension' }).conversationId, nativeId);
+        assert.equal(manager.inspect({ ...identity, sessionMode: undefined }), null);
+    }
+});
+
+test('Shared explicit regeneration and runtime changes rebuild; oversized snapshots leave the last session intact', async () => {
+    const manager = isolatedRegistry();
+    const identity = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0', sessionMode: 'shared' };
+    const settings = settingsFor(identity, { sessionMode: 'shared', sessionTtlMinutes: 30, sessionMaxTurns: 32 });
+    configure();
+    await chat(INITIAL_MESSAGES, settings);
+    const initial = manager.inspect(identity);
+    const beforeRuns = runs().length;
+    const oversized = await chat([{ role: 'system', content: 'x'.repeat(185000) }, ...INITIAL_MESSAGES], settings);
+    assert.equal(oversized.res.statusCode, 413);
+    assert.match(oversized.res.body.error.message, /per-request input limit/);
+    assert.equal(runs().length, beforeRuns);
+    assert.deepEqual(manager.inspect(identity), initial);
+
+    configure();
+    await chat(INITIAL_MESSAGES, { ...settings, gemini: { ...settings.gemini, sessionReset: true } });
+    const reset = manager.inspect(identity);
+    assert.notEqual(reset.conversationId, initial.conversationId);
+    assert.equal(reset.lastReason, 'requested_reset');
+    assert.ok(!runs().at(-1).args.includes('--conversation'));
+
+    configure();
+    await chat(INITIAL_MESSAGES, { ...settings, gemini: { ...settings.gemini, effort: 'low' } });
+    const changed = manager.inspect(identity);
+    assert.notEqual(changed.conversationId, reset.conversationId);
+    assert.equal(changed.lastReason, 'runtime_changed');
+    assert.equal(changed.turnCount, 1);
 });
 
 test('adaptive native chat rebuilds when history changes; persistent mode returns a conflict before spawning', async () => {

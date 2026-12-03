@@ -67,7 +67,7 @@ const fresh = () => loadSettings({});
 test('manifest version matches UI_VERSION and declares a minimum client version', () => {
     const m = JSON.parse(readFileSync(join(repoRoot, 'manifest.json'), 'utf8'));
     assert.equal(m.version, UI_VERSION);
-    assert.equal(UI_VERSION, '3.2.1');
+    assert.equal(UI_VERSION, '3.3.0');
     assert.equal(m.js, 'index.js');
     assert.match(String(m.minimum_client_version), /^\d+\.\d+\.\d+$/);
 });
@@ -152,7 +152,7 @@ test('settingsVersion migrations: 3.0.0 auto → subscription, 3.0.x gets the on
     assert.equal(v1.codex.backend, 'subscription');
     assert.equal(v1.gemini.backend, 'api');
     assert.deepEqual(v1.notices, ['customKeyPlaceholder']);
-    assert.equal(v1.settingsVersion, 4);
+    assert.equal(v1.settingsVersion, SETTINGS_VERSION);
 
     // A 3.0.1+ user who chose Auto explicitly keeps it.
     const v2 = loadSettings({ subscriptions: { settingsVersion: 2, claude: { backend: 'auto', fastMode: true } } });

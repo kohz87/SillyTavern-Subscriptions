@@ -182,8 +182,9 @@ Settings in the panel apply from the next message — no reconnect needed.
 | | Reasoning summary | auto / concise / detailed / none. |
 | Gemini | Backend | **Antigravity CLI only (default)** — your Google sign-in. If agy's own settings route it to a Gemini API key or relay, Subscription refuses; *Auto* runs agy as configured (a key or relay there is billed on every request) and uses a key directly only when agy is missing. *API* uses `GEMINI_API_KEY` / `GOOGLE_API_KEY` with Google's endpoint, or `GOOGLE_GEMINI_BASE_URL` for a relay. |
 | | Reasoning effort | Overrides the `-high/-medium/-low` suffix where the model offers that level (Gemini 3.1 Pro: High and Low). |
-| | Native chat sessions | **Stateless (default)** preserves existing behavior. *Adaptive* resumes an unchanged history and rebuilds when it changes. *Persistent* requires a reset on divergence. Applies to the AGY backend. |
-| | Idle session retention | 1–10,080 minutes; default 360. Retains the plugin mapping, independently of the provider's cache lifetime. Does not delete AGY history or stored session agents. |
+| | Native chat sessions | **Stateless (default)** preserves existing behavior. *Adaptive* resumes an unchanged history and rebuilds when it changes. *Persistent* requires a reset on divergence. *Shared (experimental)* appends complete task snapshots to one native conversation across explicitly joined chat/extension requests. Applies to the AGY backend. |
+| | Idle session retention | 1–10,080 minutes; default 360 for exact modes and a separate 30-minute setting for Shared. Sliding inactivity policy for the plugin mapping, independent of provider cache lifetime. Does not delete AGY history or stored session agents. |
+| | Shared limits and profile setup | Default 32 completed calls per conversation (configurable 2–200); rebuilds before another snapshot exceeds an estimated 720,000 submitted bytes. Each framed task must fit the 180,000-byte CLI stdin budget. The panel supplies an opt-in preset macro for extension requests. |
 | | Session diagnostics | Optional metadata-only server logs. The current chat panel shows conversation ID, routing reason, last-request usage and cumulative CLI counters. *Reset session* gives the chat a new session identity. |
 | Status & quota | Refresh | Per provider and per selected backend: CLI found (with version), login state, routing, key availability, Claude 5h/7d windows (plus per-model weekly caps and Extra Usage), Codex rate limits. |
 
@@ -193,7 +194,8 @@ CLIs expose no sampling controls).
 
 **Background requests.** Requests that extensions send through a Connection
 Manager profile (summaries, trackers, guided generations and other quiet
-requests) do not carry the panel's settings. They get the plugin's built-in
+requests) generally bypass the panel's settings event. Unless their preset
+or caller supplies explicit settings, they get the plugin's built-in
 defaults: the subscription backend (never an API key), adaptive thinking, the
 model's default effort, fast mode off.
 
@@ -201,6 +203,27 @@ Gemini background jobs are also **stateless by default**, so they cannot
 append to the narrative conversation. A profile can opt into its own native
 session by supplying an explicit `session_id` and a distinct `workload` in
 Include Body. Merely giving two profiles different names is insufficient.
+For **Shared (experimental)**, select the mode in the panel and put this in
+the **auxiliary** profile's saved Chat Completion preset Include Body:
+
+```yaml
+subscriptions:
+  provider: gemini
+  gemini: {{subscriptions_gemini_shared}}
+```
+
+Select that saved preset in Connection Manager and use the same Gemini model
+and endpoint as the main chat. The macro resolves the current saved chat and
+reset epoch when each request is assembled; it requires preset processing
+(`includePreset: true`). Keep the main narrative preset free of this auxiliary
+macro. This works without changing the calling extension when it uses that
+profile path. Requests bypassing preset expansion do not join automatically.
+Finish or cancel background jobs before switching chats: the macro uses the
+chat active when the request is assembled, and cannot infer the origin of a
+delayed extension payload.
+
+Shared resends each current prompt and keeps earlier tasks in native history;
+it does not provide exact transcript equivalence or guarantee cache hits.
 See [Gemini native sessions](docs/GEMINI_SESSIONS.md) for the configuration,
 cache accounting and an AGY Lens validation walkthrough.
 
@@ -222,7 +245,8 @@ cache accounting and an AGY Lens validation walkthrough.
 The session routes also exist at
 `/api/plugins/subscriptions/gemini/session` and `/gemini/session/reset` under
 that plugin prefix, using SillyTavern's normal CSRF protection. Their JSON body
-is `{ "session_id": "…", "workload": "…", "session_epoch": "0" }`.
+is `{ "session_id": "…", "workload": "…", "session_epoch": "0" }`. Include
+`"session_mode": "shared"` to inspect or reset the separate Shared scope.
 
 Direct API users can send the `subscriptions` object shown in
 `docs/DESIGN.md`, the legacy `claude_subscription` / `codex_subscription` /

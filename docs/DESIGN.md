@@ -30,7 +30,7 @@ subscriptions:
   show_reasoning: true
   claude: { backend, effort, thinking, thinking_budget, identity_mode, use_resume, fast_mode }
   codex:  { backend, effort, service_tier, reasoning_summary, verbosity }
-  gemini: { backend, effort, session_mode, session_id, workload, session_epoch, session_ttl_minutes, diagnostics }
+  gemini: { backend, effort, session_mode, session_id, workload, session_epoch, session_ttl_minutes, session_max_turns, session_reset, diagnostics }
 ```
 
 The three legacy namespaces (`claude_subscription`, `codex_subscription`,
@@ -193,7 +193,24 @@ plugin, so a key is only ever billed after the user opts in (Auto or API).
   edits, changed replies, regenerated/swiped branches and moving injected
   context rebuild in Adaptive mode or fail 409 in Persistent mode. There is
   no heuristic prompt matching or editing of AGY's internal conversation DB.
-* The first session turn uses a uniquely named isolated agent; any large
+* Experimental `shared` uses a disjoint scope keyed by account/chat identity
+  and epoch; explicit workload labels share that queue and native ID. Each
+  request appends a complete framed current snapshot, without asserting exact
+  equality with native history. Old instructions and auxiliary outputs remain
+  in that history; framing is a model instruction, not semantic isolation.
+  Shared uses only the base immutable agent and rejects snapshots needing
+  spill/truncation before writing an in-flight marker. Default sliding idle
+  retention is 30 minutes; 32 completed calls or an estimated 720,000 submitted
+  JSON/visible-response bytes trigger a rebuild before the next append.
+  This meter excludes provider/reasoning overhead and is not a token limit.
+* The frontend's opt-in `subscriptions_gemini_shared` macro resolves the saved
+  current chat and epoch at each auxiliary preset expansion. JSON string braces
+  are escaped to survive subsequent macro passes. Connection Manager calls
+  using a saved Chat Completion preset can join without a settings-ready event;
+  missing preset expansion does not implicitly borrow a current chat. Main
+  narrative requests still use the normal event. Edit/delete/swipe events rotate
+  the Shared epoch; swipe/regenerate requests additionally request a rebuild.
+* The first exact-mode session turn uses a uniquely named isolated agent; any large
   initial context spilled into its definition stays immutable. Subsequent
   turns send only the compatible suffix with `--conversation <id>` and the
   same `--agent`. A complete successful CLI result whose terminal response

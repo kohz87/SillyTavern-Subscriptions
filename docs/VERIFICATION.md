@@ -1,4 +1,31 @@
-# Performance and verification: 3.2.1 preview
+# Performance and verification
+
+## 3.3.0 Shared-session verification
+
+The complete suite passes **409/409 tests on Node 24.22.3 and Node 18.20.8**,
+with zero failures, cancellations or skips; real YAML parsing is enabled.
+The Shared preview adds 28 tests to the 381-test 3.2.1 baseline, including
+11 generated property groups. Coverage includes alternating narrative/auxiliary
+workloads with rewritten prompts, one native conversation ID, the supplied
+four cumulative usage snapshots, queue serialization, scope/epoch isolation,
+immutable requests, sliding idle expiry, call/byte limits, failed completion,
+reset and oversized-input rejection without mutating the previous checkpoint.
+UI cases exercise the dynamic preset macro, exact identity escaping, YAML
+parsing, reset lifecycle and strict-mode compatibility. No live AGY account
+or SillyTavern browser was used.
+
+The finite policy harness now evaluates **96 session decisions** across
+Adaptive, Persistent and Shared, plus **128 completion decisions**. It still
+discharges 14 scoped obligations and retains the counterexample showing that
+append-only history cannot be made equivalent to rewritten history merely by
+matching the latest reply. Shared deliberately preserves native task history;
+its current-request frame cannot prove semantic isolation or cache savings.
+The [Shared proof report](../proofs/results-shared-node24-z3-4.15.4.json)
+records source hashes. The historical benchmarks and size measurements below
+describe 3.2.1, not the larger Shared preview; they were not rerun or relabeled
+as Shared performance measurements.
+
+## 3.2.1 performance baseline
 
 This pass changes Subscriptions only. Its comparison baseline is
 `8860a11065fea31e194545186535c570dbf6c47a`, the native-session preview with
@@ -151,14 +178,14 @@ python3 scripts/prove-invariants.py --json
 ```
 
 Python/Z3 is development tooling, not a plugin runtime dependency. The saved
-[proof results](../proofs/results-node24-z3-4.15.4.json) include the solver
+[3.2.1 proof results](../proofs/results-node24-z3-4.15.4.json) include the solver
 version, source hashes and each obligation's scope. A proof asks the solver
 for a counterexample to the claimed implication; `unsat` discharges that
 obligation under its stated assumptions. Timeout/`unknown` fails the command.
 
 | Obligation | Status | Boundary of the claim |
 | --- | --- | --- |
-| Resume iff the stored scope is ready, unexpired, same runtime and exact compatible context | Actual finite policy proved | All 64 combinations of two valid modes and five Boolean inputs to production `sessionAction`; callers must correctly establish the flags |
+| Resume iff the stored scope is ready, unexpired, same runtime and eligible context | Actual finite policy proved | The original 64 combinations cover two exact modes; 3.3.0 extends this to 96 across three modes. Callers establish exact-history compatibility or Shared snapshot/reset/limit eligibility; this finite function does not prove those checks or model behavior. |
 | Persistent divergence rejects; rebuild occurs only when permitted | Actual finite policy proved | Same exhaustive domain; malformed API inputs are handled outside this decision function |
 | Retention requires every completion gate | Actual finite policy proved | All 128 Boolean inputs to production `completionDiscardReason`; actual response/ID/agent validity also depends on runtime validation |
 | Uncached input + cache + output conserves token totals; thinking is within output | Integer abstraction proved | Counters are nonnegative safe integers, cache is known and thinking does not exceed output; no claim about provider measurement accuracy |

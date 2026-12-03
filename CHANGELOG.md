@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.3.0 — experimental Shared Gemini sessions (preview)
+
+- Add an explicit Shared mode for chat and opted-in extension tasks to use one
+  native AGY conversation across rewritten prompts. Each request sends its full
+  current snapshot; earlier native tasks remain in history. Adaptive/Persistent
+  retain their exact-history rules, and Stateless remains the default.
+- Register `{{subscriptions_gemini_shared}}` for auxiliary Connection Manager
+  presets. The panel provides a copyable Include Body snippet that resolves
+  the current saved chat and reset epoch per request, without changing the
+  calling extension. A selected preset and preset inclusion are required.
+- Serialize joined workloads. Add independent 30-minute sliding inactivity,
+  configurable 32-call default, and a 720,000-byte submitted-content estimate
+  that rebuilds before the next append exceeds the budget. The idle timeout
+  is not AGY's cache TTL; the byte meter is not native context size.
+- Rotate Shared epochs for observed edit/delete/swipe events, reset explicitly
+  on swipe/regenerate, and preserve failure/stop/cancellation safeguards.
+- Reject Shared snapshots needing agent spill or truncation before changing
+  the retained session. The 180,000-byte stdin budget includes task framing.
+- Show Shared mode, context policy, last workload, limits and per-request
+  cached/uncached usage. The agent honors requested output formats such as JSON.
+- Add 28 regression tests, including 11 generated property groups, plus the
+  supplied four-call telemetry fixture. Extend finite routing checks to all
+  96 inputs across three modes; the completion domain stays at 128 inputs.
+
+Update both server and panel. The agent-template change causes a one-time
+Adaptive rebuild or Persistent reset. Finish/cancel background jobs before
+switching chats: the macro binds when the request is assembled and cannot
+infer an earlier payload's originating chat. Live cache hits, output quality
+and the exact extension profile path require the host acceptance test in
+[the session guide](docs/GEMINI_SESSIONS.md).
+
 ## 3.2.1 — performance and generated regression checks (preview)
 
 **Performance and maintenance**

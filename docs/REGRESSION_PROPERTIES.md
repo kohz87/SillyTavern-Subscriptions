@@ -1,5 +1,27 @@
 # Regression properties and invariant audit
 
+## 3.3.0 Shared-mode additions
+
+The historical audit below remains scoped to the 3.2.1 baseline. Shared mode
+adds 28 tests, including 11 generated property groups, with separate contracts:
+
+| Contract | Evidence | Limit |
+| --- | --- | --- |
+| Explicit Shared scope joins workloads but separates chats, epochs and exact modes | `test/gemini-shared-session.test.js`, real HTTP tests | Requires correct originating identity; the profile macro uses the chat active at expansion time |
+| Every Shared request preserves its complete current snapshot and queued inputs cannot mutate | Shared properties and fake-CLI integration | Native history still contains earlier tasks; framing does not prove semantic isolation |
+| One Shared queue serializes work; idle, count and estimated-byte limits rebuild safely | Shared lifecycle properties | One owner process; byte estimate excludes reasoning/provider overhead |
+| Oversized task snapshots cannot freeze stale task instructions into the agent | Shared preflight regression plus real fake-CLI test | Rejects requests needing spill before mutating the last checkpoint |
+| A dynamic preset macro resolves the current chat/epoch and survives later macro passes | `test/ui-shared-session.test.js`, real YAML parsing | Preset expansion must run; a delayed job's originating chat cannot be inferred |
+| Shared controls cannot change exact-mode policy or be enabled by unrelated top-level fields | Settings properties and existing strict suites | Explicit opt-in is required |
+| Four supplied CLI snapshots produce per-request cache usage while alternating workloads | `test/gemini-session-integration.test.js` | Fixtures establish accounting, not real cache hits or model output quality |
+
+The current finite proof domain includes all three modes (96 session-action
+inputs, 128 completion inputs). See [verification](VERIFICATION.md) and the
+[Shared proof report](../proofs/results-shared-node24-z3-4.15.4.json). The
+existing append-only-history counterexample still applies to Shared mode.
+
+## Historical audit scope
+
 This audit covers the **20 commits reachable from `8860a11`**, starting with
 the repository's combined-provider import `b07463f`, the complete available
 CHANGELOG history, and the existing test suites. It cannot reconstruct bugs

@@ -1,0 +1,99 @@
+{
+  "solver": "Z3 4.15.4",
+  "node": "v24.22.3",
+  "source_sha256": {
+    "lib/gemini/session-policy.js": "cc4cf35dbde645e5f4df9986e1859bae3b98d149d6777cd3fee4c4a070f784ca",
+    "lib/gemini/session-manager.js": "b32022abc5390575ec7ead59ffdd597d89c420e93e60b94bc0d9111c9b7e4a31",
+    "lib/gemini/context-sync.js": "cf16efadc81786de416e60d0be810a013d95037e42f93dc6b635b9d509120494",
+    "lib/gemini/shared-context.js": "c107872f4ac6b6dbe7b81c44a9cd2d4e9c015e3e449bc0dc44f1571399ac5462",
+    "lib/gemini/agy.js": "26d7e6c87b2ebcbacf6bba39bb971be21490f1a961a777d7ebe34d52a65c58c5",
+    "lib/gemini/usage.js": "f44cd72c1438a4e2ccaa568105674dc90a954be2553fe586a8dbc0bddd56f1a7",
+    "lib/gemini/fold.js": "f4dafeac4cd1870e1442767ecaa106e65090761c127e10bc2e18ce29351741e7",
+    "scripts/proof-domain.mjs": "605dcea102519ab70897703d68f7c6dccbd3523b77aa41fde976b31e8e7202d8",
+    "scripts/prove-invariants.py": "bfb1c4c9af75ab093861a46008d9708130c6854f1193d8079a464278123e647b"
+  },
+  "finite_implementation_domains": {
+    "session_action_inputs": 96,
+    "completion_inputs": 128
+  },
+  "proved_obligations": 14,
+  "counterexamples": 1,
+  "checks": [
+    {
+      "id": "POL-01-resume-gates",
+      "result": "unsat",
+      "scope": "actual sessionAction implementation; all 96 mode/Boolean inputs; contextMatches means exact history or Shared snapshot eligibility, established by callers"
+    },
+    {
+      "id": "POL-02-persistent-fails-closed",
+      "result": "unsat",
+      "scope": "actual sessionAction implementation; all 96 mode/Boolean inputs; contextMatches means exact history or Shared snapshot eligibility, established by callers"
+    },
+    {
+      "id": "POL-03-rebuild-only-when-permitted",
+      "result": "unsat",
+      "scope": "actual sessionAction implementation; all 96 mode/Boolean inputs; contextMatches means exact history or Shared snapshot eligibility, established by callers"
+    },
+    {
+      "id": "POL-04-checkpoint-requires-every-completion-gate",
+      "result": "unsat",
+      "scope": "actual completionDiscardReason implementation; all 128 Boolean inputs"
+    },
+    {
+      "id": "USE-01-token-conservation",
+      "result": "unsat",
+      "scope": "integer abstraction of usage.js; validated nonnegative safe integers, known cache, thinking <= output"
+    },
+    {
+      "id": "USE-02-cumulative-delta-inverse",
+      "result": "unsat",
+      "scope": "integer abstraction per cumulative counter; counters do not reset"
+    },
+    {
+      "id": "USE-03-telescoping-induction-step",
+      "result": "unsat",
+      "scope": "integer abstraction; the identity composes by induction for any finite monotone trace"
+    },
+    {
+      "id": "USE-04-step-replay-idempotent",
+      "result": "unsat",
+      "scope": "map abstraction of completed-step storage; includes all integer indices and values, no sum overflow claim"
+    },
+    {
+      "id": "LIFE-01-initial-state-safe",
+      "result": "unsat",
+      "scope": "abstract session lifecycle; begin persists inflight before provider call, success guard is obeyed, one owner process"
+    },
+    {
+      "id": "LIFE-02-checkpoint-safety-induction",
+      "result": "unsat",
+      "scope": "abstract session lifecycle; begin persists inflight before provider call, success guard is obeyed, one owner process"
+    },
+    {
+      "id": "LIFE-03-failure-reset-never-ready",
+      "result": "unsat",
+      "scope": "abstract session lifecycle; begin persists inflight before provider call, success guard is obeyed, one owner process"
+    },
+    {
+      "id": "LIFE-04-bounded-registry-admission",
+      "result": "unsat",
+      "scope": "capacity abstraction; fixed maximum, initial count within limit, no external writers, admission refuses if every slot is busy"
+    },
+    {
+      "id": "FOLD-01-byte-count-induction",
+      "result": "unsat",
+      "scope": "integer byte-count abstraction; section bytes include escaped headings, real agent template, and UTF-8 encoding"
+    },
+    {
+      "id": "CTX-01-append-cannot-remove-prior-state",
+      "result": "unsat",
+      "scope": "unbounded string model; append-only native history"
+    },
+    {
+      "id": "CTX-02-equal-reply-does-not-imply-equal-history",
+      "result": "sat",
+      "scope": "synthetic counterexample to resuming rewritten world state merely because the accepted reply matches",
+      "counterexample": "[rebuilt_prompt = \"World state: closed.\nUser: enter.\nAssistant: OK\nUser: continue.\",\n appended_instruction = \"\nAssistant: OK\nUser: continue.\",\n old_history = \"World state: open.\nUser: enter.\"]"
+    }
+  ]
+}

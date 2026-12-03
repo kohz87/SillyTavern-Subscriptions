@@ -14,10 +14,13 @@ const identity = { sessionId: 'private-st-user/character/chat', workload: 'narra
 const messages = [{ role: 'system', content: 'Private system instructions.' }, { role: 'user', content: 'Private user prompt.' }];
 const responseText = 'Private assistant response.';
 const fingerprint = 'private-runtime-fingerprint';
-const bodyFor = (scope = identity) => ({ session_id: scope.sessionId, workload: scope.workload, session_epoch: scope.sessionEpoch });
+const bodyFor = (scope = identity) => ({
+    session_id: scope.sessionId, workload: scope.workload, session_epoch: scope.sessionEpoch,
+    ...(scope.sessionMode ? { session_mode: scope.sessionMode } : {}),
+});
 
 async function establish(manager, scope = identity, conversationId = 'conv-main') {
-    await manager.withSession({ identity: scope, mode: 'adaptive', fingerprint, messages }, async (lease) => {
+    await manager.withSession({ identity: scope, mode: scope.sessionMode ?? 'adaptive', fingerprint, messages }, async (lease) => {
         lease.commit({
             conversationId, responseText, agentHash: 'a'.repeat(64), lastStepIndex: 3,
             usage: { input_tokens: 25, output_tokens: 5, cache_read_tokens: 40, total_tokens: 30 },
@@ -56,6 +59,8 @@ test('session HTTP API requires a complete bounded identity and never lists all 
             { ...bodyFor(), session_id: 'x'.repeat(2049) },
             { ...bodyFor(), workload: 'x'.repeat(97) },
             { ...bodyFor(), session_epoch: '\n' },
+            { ...bodyFor(), session_mode: 'SHARED' },
+            { ...bodyFor(), session_mode: { mode: 'shared' } },
         ]) {
             const res = await request('/gemini/session', { body });
             assert.equal(res.status, 400);
@@ -112,6 +117,29 @@ test('reset removes only the supplied mapping, and GET cannot mutate it', async 
         assert.deepEqual(await res.json(), { session: null });
         assert.equal(manager.inspect(identity), null);
         assert.equal(manager.inspect(other).conversationId, 'conv-npc');
+    });
+});
+
+test('Shared HTTP inspection and reset join explicit workloads but isolate strict modes, chats and epochs', async () => {
+    await withApi(async ({ request, manager }) => {
+        const shared = { ...identity, sessionMode: 'shared' };
+        const extension = { ...shared, workload: 'extension' };
+        await establish(manager, identity, 'strict-narrative');
+        await establish(manager, shared, 'shared-chat');
+        const { session } = await (await request('/gemini/session', { body: bodyFor(extension) })).json();
+        assert.equal(session.conversationId, 'shared-chat');
+        assert.equal(session.mode, 'shared');
+        assert.equal(session.contextPolicy, 'request-snapshot');
+        assert.equal(manager.inspect(identity).conversationId, 'strict-narrative');
+        for (const other of [
+            { ...shared, sessionId: 'another-chat' },
+            { ...shared, sessionEpoch: 'after-reset' },
+        ]) assert.deepEqual(await (await request('/gemini/session', { body: bodyFor(other) })).json(), { session: null });
+        const res = await request('/gemini/session/reset', { body: bodyFor(extension) });
+        assert.equal(res.status, 200);
+        assert.deepEqual(await res.json(), { session: null });
+        assert.equal(manager.inspect(shared), null);
+        assert.equal(manager.inspect(identity).conversationId, 'strict-narrative');
     });
 });
 

@@ -45,19 +45,21 @@ def counterexample(name, assertions, scope):
 
 def actual_policy():
     table = json.loads(subprocess.check_output([os.environ.get("NODE", "node"), "scripts/proof-domain.mjs"], cwd=ROOT, text=True))
-    assert len(table['actions']) == 64 and len(table['completions']) == 128
+    assert len(table['actions']) == 96 and len(table['completions']) == 128
     action_fields = table['actionFields']
-    assert len({tuple(row[f] for f in ['mode', *action_fields]) for row in table['actions']}) == 64
+    assert len({tuple(row[f] for f in ['mode', *action_fields]) for row in table['actions']}) == 96
     completion_fields = table['completionFields']
     assert len({tuple(row[f] for f in completion_fields) for row in table['completions']}) == 128
     args = {name: z3.Bool(name) for name in action_fields}
-    persistent, result = z3.Bool('persistent'), z3.Int('action_result')
+    mode, result = z3.Int('mode'), z3.Int('action_result')
+    modes = {'adaptive': 0, 'persistent': 1, 'shared': 2}
+    persistent = mode == modes['persistent']
     codes = {'new': 0, 'resume': 1, 'reject': 2}
-    relation = z3.Or(*[z3.And(persistent == (row['mode'] == 'persistent'), result == codes[row['result']],
+    relation = z3.Or(*[z3.And(mode == modes[row['mode']], result == codes[row['result']],
                               *[args[f] == row[f] for f in action_fields]) for row in table['actions']])
     safe = z3.And(args['present'], args['ready'], z3.Not(args['expired']), args['runtimeMatches'], args['contextMatches'])
-    scope = "actual sessionAction implementation; all 64 valid mode/Boolean inputs"
-    prove('POL-01-exact-resume-gates', [relation], (result == 1) == safe, scope)
+    scope = "actual sessionAction implementation; all 96 mode/Boolean inputs; contextMatches means exact history or Shared snapshot eligibility, established by callers"
+    prove('POL-01-resume-gates', [relation], (result == 1) == safe, scope)
     prove('POL-02-persistent-fails-closed', [relation], (result == 2) == z3.And(persistent, args['present'], z3.Not(safe)), scope)
     prove('POL-03-rebuild-only-when-permitted', [relation], (result == 0) == z3.And(z3.Not(safe), z3.Or(z3.Not(persistent), z3.Not(args['present']))), scope)
     flags = {name: z3.Bool(name) for name in completion_fields}
@@ -68,7 +70,7 @@ def actual_policy():
         flags['hasConversationId'], z3.Not(flags['prefill']), flags['hasResponse'], flags['responseMatches'])
     prove('POL-04-checkpoint-requires-every-completion-gate', [completion_relation], retain == accepted,
           "actual completionDiscardReason implementation; all 128 Boolean inputs")
-    return {'session_action_inputs': 64, 'completion_inputs': 128}
+    return {'session_action_inputs': 96, 'completion_inputs': 128}
 
 
 def accounting():
@@ -136,7 +138,7 @@ if __name__ == '__main__':
     accounting()
     lifecycle()
     folding_and_context()
-    source_files = ['lib/gemini/session-policy.js', 'lib/gemini/session-manager.js', 'lib/gemini/context-sync.js',
+    source_files = ['lib/gemini/session-policy.js', 'lib/gemini/session-manager.js', 'lib/gemini/context-sync.js', 'lib/gemini/shared-context.js', 'lib/gemini/agy.js',
                     'lib/gemini/usage.js', 'lib/gemini/fold.js', 'scripts/proof-domain.mjs', 'scripts/prove-invariants.py']
     report = {'solver': 'Z3 ' + z3.get_version_string(),
         'node': subprocess.check_output([os.environ.get('NODE', 'node'), '--version'], text=True).strip(),

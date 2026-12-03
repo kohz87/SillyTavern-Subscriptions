@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { extractRequestSettings } from '../lib/settings.js';
+import { fc, check } from './property-helpers.js';
 
 test('defaults when nothing is sent', () => {
     const s = extractRequestSettings({});
@@ -71,6 +72,30 @@ test('unified Gemini session settings override legacy fields without losing expl
     assert.equal(s.sessionId, 'profile-task');
     assert.equal(s.workload, 'npc-extraction');
     assert.equal(s.sessionEpoch, 'new');
+});
+
+test('property: Shared session controls are opt-in, bounded and cannot relax strict modes', () => {
+    check(fc.property(fc.jsonValue(), fc.jsonValue(), fc.jsonValue(), (ttl, turns, reset) => {
+        const settings = (mode) => extractRequestSettings({ subscriptions: { gemini: {
+            session_mode: mode, session_id: 'chat', workload: 'extension',
+            session_ttl_minutes: ttl, session_max_turns: turns, session_reset: reset,
+        } } }).gemini;
+        const shared = settings('shared');
+        const validTtl = Number.isInteger(ttl) && ttl >= 1 && ttl <= 10080;
+        const validTurns = Number.isInteger(turns) && turns >= 2 && turns <= 200;
+        assert.equal(shared.sessionTtlMinutes, validTtl ? ttl : 30);
+        assert.equal(shared.sessionMaxTurns, validTurns ? turns : 32);
+        assert.equal(shared.sessionReset, reset === true);
+        for (const mode of ['stateless', 'adaptive', 'persistent']) {
+            const strict = settings(mode);
+            assert.equal(strict.sessionTtlMinutes, validTtl ? ttl : 360);
+            assert.equal(Object.hasOwn(strict, 'sessionMaxTurns'), false);
+            assert.equal(Object.hasOwn(strict, 'sessionReset'), false);
+        }
+        const topLevel = extractRequestSettings({ session_mode: 'shared', session_reset: true, session_max_turns: 2 }).gemini;
+        assert.equal(topLevel.sessionMode, 'stateless');
+        assert.equal(Object.hasOwn(topLevel, 'sessionReset'), false);
+    }), { examples: [[30, 32, true], [1, 2, false], [10080, 200, true], [0, 1, 'true'], [10081, 201, 1]] });
 });
 
 test('reads the unified subscriptions namespace', () => {

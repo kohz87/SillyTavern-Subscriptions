@@ -6,6 +6,6 @@ function assignments(fields) {
 }
 const actionFields = ['present', 'ready', 'expired', 'runtimeMatches', 'contextMatches'];
 const completionFields = ['stopped', 'finalResponseMatches', 'complete', 'hasConversationId', 'prefill', 'hasResponse', 'responseMatches'];
-const actions = ['adaptive', 'persistent'].flatMap((mode) => assignments(actionFields).map((args) => ({ mode, ...args, result: sessionAction({ mode, ...args }) })));
+const actions = ['adaptive', 'persistent', 'shared'].flatMap((mode) => assignments(actionFields).map((args) => ({ mode, ...args, result: sessionAction({ mode, ...args }) })));
 const completions = assignments(completionFields).map((args) => ({ ...args, result: completionDiscardReason(args) }));
 process.stdout.write(JSON.stringify({ actionFields, completionFields, actions, completions }));

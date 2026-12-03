@@ -36,8 +36,8 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.2.1';
-export const SETTINGS_VERSION = 4;
+export const UI_VERSION = '3.3.0';
+export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
 const MODULE = 'subscriptions';
@@ -57,9 +57,13 @@ export const CODEX_TIERS = ['standard', 'priority', 'ultrafast'];
 export const CODEX_SUMMARIES = ['auto', 'concise', 'detailed', 'none'];
 export const CODEX_VERBOSITY = ['default', 'low', 'medium', 'high'];
 export const GEMINI_EFFORTS = ['auto', 'low', 'medium', 'high'];
-export const GEMINI_SESSION_MODES = ['stateless', 'adaptive', 'persistent'];
+export const GEMINI_SESSION_MODES = ['stateless', 'adaptive', 'persistent', 'shared'];
 export const GEMINI_SESSION_TTL_MINUTES = 360;
+export const GEMINI_SHARED_TTL_MINUTES = 30;
+export const GEMINI_SHARED_MAX_TURNS = 32;
 export const GEMINI_SESSION_EPOCH_KEY = 'subscriptions_gemini_session_epoch';
+export const GEMINI_SHARED_MACRO = 'subscriptions_gemini_shared';
+export const GEMINI_SHARED_PROFILE_BODY = `subscriptions:\n  provider: gemini\n  gemini: {{${GEMINI_SHARED_MACRO}}}`;
 
 // One-time panel notices (dismissible, persisted until dismissed).
 export const NOTICE_IDS = ['customKeyPlaceholder', 'fastModeCost'];
@@ -74,6 +78,7 @@ export const defaultSettings = {
     gemini: {
         backend: 'subscription', effort: 'auto', sessionMode: 'stateless',
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
+        sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS,
     },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
@@ -89,7 +94,9 @@ const str = (v) => (typeof v === 'string' && v.trim() ? v : undefined);
 const triState = (v) => (v === true ? true : (v === false ? false : null));
 const sessionString = (v, maxLength) => typeof v === 'string' && v.trim().length > 0
     && v.length <= maxLength && !/[\u0000-\u001f\u007f]/u.test(v) ? v : undefined;
-const sessionTtl = (v) => Number.isInteger(v) && v >= 1 && v <= 10080 ? v : GEMINI_SESSION_TTL_MINUTES;
+const sessionTtl = (v, fallback = GEMINI_SESSION_TTL_MINUTES) => Number.isInteger(v) && v >= 1 && v <= 10080 ? v : fallback;
+const sharedTtl = (v) => sessionTtl(v, GEMINI_SHARED_TTL_MINUTES);
+const sharedMaxTurns = (v) => Number.isInteger(v) && v >= 2 && v <= 200 ? v : GEMINI_SHARED_MAX_TURNS;
 const sessionNonce = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(v) ? v : undefined;
 
 // One provider-field contract serves persisted settings and request injection.
@@ -205,6 +212,8 @@ export function normalizeSettings(s) {
     const g = s.gemini;
     g.sessionMode = oneOf(GEMINI_SESSION_MODES, g.sessionMode, 'stateless');
     g.sessionTtlMinutes = sessionTtl(g.sessionTtlMinutes);
+    g.sharedTtlMinutes = sharedTtl(g.sharedTtlMinutes);
+    g.sharedMaxTurns = sharedMaxTurns(g.sharedMaxTurns);
     g.diagnostics = asBool(g.diagnostics, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
@@ -349,7 +358,68 @@ export function geminiSessionScope(settings, context) {
     const identity = geminiChatIdentity(context, settings?.gemini?.clientId);
     const rawEpoch = context?.chatMetadata?.[GEMINI_SESSION_EPOCH_KEY];
     const epoch = rawEpoch === undefined ? '0' : sessionString(rawEpoch, 96);
-    return identity && epoch ? { session_id: identity, workload: 'narrative', session_epoch: epoch } : null;
+    return identity && epoch ? {
+        session_id: identity, workload: 'narrative', session_epoch: epoch,
+        ...(settings?.gemini?.sessionMode === 'shared' ? { session_mode: 'shared' } : {}),
+    } : null;
+}
+
+/**
+ * A saved auxiliary preset opts in through this macro. ST expands Include Body
+ * macros for Connection Manager preset requests even when its main ready event
+ * is bypassed. Read the current chat on EVERY expansion, never a cached scope.
+ */
+export function buildGeminiSharedMacro(settings, context) {
+    const g = isPlainObject(settings?.gemini) ? settings.gemini : {};
+    const scope = geminiSessionScope(settings, context);
+    const enabled = settings?.enabled === true && g.sessionMode === 'shared'
+        && ['subscription', 'auto'].includes(g.backend) && scope;
+    const config = {
+        ...providerSettings('gemini', g, true),
+        ...(enabled ? {
+            ...scope, workload: 'extension', session_ttl_minutes: sharedTtl(g.sharedTtlMinutes),
+            session_max_turns: sharedMaxTurns(g.sharedMaxTurns), diagnostics: g.diagnostics === true,
+        } : { session_mode: 'stateless', workload: 'unspecified' }),
+    };
+    // Older ST macro engines run built-ins AFTER extension macros. Escape
+    // braces inside JSON strings so a chat named "{{date}}" cannot be expanded
+    // a second time and acquire a different identity. JSON.parse restores the
+    // exact original strings; structural braces must remain valid JSON.
+    return JSON.stringify(config).replace(/"(?:\\.|[^"\\])*"/gu,
+        (token) => token.replace(/[{}]/gu, (brace) => brace === '{' ? '\\u007b' : '\\u007d'));
+}
+
+/** Returns a disposal callback; both legacy and current ST engines use this API. */
+export function registerGeminiSharedMacro(context, getSettings, getContext) {
+    if (typeof context?.registerMacro !== 'function' || typeof context?.unregisterMacro !== 'function') return null;
+    let disposed = false;
+    context.registerMacro(GEMINI_SHARED_MACRO, () => disposed
+        ? '{"session_mode":"stateless","workload":"unspecified"}'
+        : buildGeminiSharedMacro(getSettings(), getContext()),
+    'Subscriptions Shared session settings for the current saved chat');
+    return () => {
+        if (disposed) return;
+        disposed = true;
+        context.unregisterMacro(GEMINI_SHARED_MACRO);
+    };
+}
+
+/** Rotate synchronously so an immediately following auxiliary task sees the reset. */
+export function rotateGeminiSharedEpoch(settings, context, nonceFactory = createGeminiSessionNonce) {
+    const g = settings?.gemini;
+    if (settings?.enabled !== true || g?.sessionMode !== 'shared' || !['subscription', 'auto'].includes(g.backend)) return null;
+    const identity = geminiChatIdentity(context, g.clientId);
+    if (!identity) return null;
+    let epoch;
+    try { epoch = sessionNonce(nonceFactory(context)); } catch { /* fail closed below */ }
+    if (!epoch || !isPlainObject(context.chatMetadata) || typeof context.saveMetadata !== 'function') {
+        // An invalid epoch makes helpers refuse resumption. The boot guard also
+        // blocks this identity when metadata is absent and cannot hold the marker.
+        if (isPlainObject(context.chatMetadata)) context.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = null;
+        return { identity, blocked: true };
+    }
+    context.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = epoch;
+    return { identity, epoch, blocked: false };
 }
 
 /** Read the original per-request Include Body before replacing our namespaces. */
@@ -371,14 +441,17 @@ export function readGeminiSessionConfig(text, yaml) {
 /**
  * Only ST's normal narrative request kinds receive the current chat identity.
  * Quiet/impersonation/continue/unknown requests cannot accidentally resume it.
- * Explicit auxiliary workloads keep their own namespace; profile requests that
- * bypass CHAT_COMPLETION_SETTINGS_READY are never modified by this extension.
+ * Explicit auxiliary workloads keep their own namespace, except Shared mode
+ * where they deliberately join the same scope. Saved profile requests that
+ * bypass this event can opt in through the registered Include Body macro.
  */
 export function buildGeminiSessionOptions(settings, data = {}, context = {}, manual = null) {
     const g = isPlainObject(settings?.gemini) ? settings.gemini : {};
+    const mode = oneOf(GEMINI_SESSION_MODES, g.sessionMode, 'stateless');
     const base = {
         session_mode: 'stateless', workload: 'unspecified',
-        session_ttl_minutes: sessionTtl(g.sessionTtlMinutes), diagnostics: g.diagnostics === true,
+        session_ttl_minutes: mode === 'shared' ? sharedTtl(g.sharedTtlMinutes) : sessionTtl(g.sessionTtlMinutes),
+        diagnostics: g.diagnostics === true,
     };
     if (manual) {
         const workload = sessionString(manual.workload, 96);
@@ -388,8 +461,14 @@ export function buildGeminiSessionOptions(settings, data = {}, context = {}, man
             return {
                 session_mode: manual.session_mode, session_id: id, workload,
                 session_epoch: sessionString(manual.session_epoch, 96) ?? '0',
-                session_ttl_minutes: sessionTtl(manual.session_ttl_minutes ?? base.session_ttl_minutes),
+                session_ttl_minutes: manual.session_mode === 'shared'
+                    ? sharedTtl(manual.session_ttl_minutes ?? g.sharedTtlMinutes)
+                    : sessionTtl(manual.session_ttl_minutes ?? g.sessionTtlMinutes),
                 diagnostics: asBool(manual.diagnostics, base.diagnostics),
+                ...(manual.session_mode === 'shared' ? {
+                    session_max_turns: sharedMaxTurns(manual.session_max_turns ?? g.sharedMaxTurns),
+                    ...(manual.session_reset === true ? { session_reset: true } : {}),
+                } : {}),
             };
         }
         // An incomplete auxiliary configuration must not borrow the narrative
@@ -398,10 +477,15 @@ export function buildGeminiSessionOptions(settings, data = {}, context = {}, man
             || (manual.session_id !== undefined && manual.workload === undefined)) return base;
     }
     if (!['normal', 'swipe', 'regenerate'].includes(data.type) || (data.n !== undefined && data.n !== 1)) return base;
-    const mode = oneOf(GEMINI_SESSION_MODES, g.sessionMode, 'stateless');
     const scope = geminiSessionScope(settings, context);
     if (mode === 'stateless' || g.backend === 'api' || !scope) return base;
-    return { ...base, session_mode: mode, ...scope };
+    return {
+        ...base, session_mode: mode, ...scope,
+        ...(mode === 'shared' ? {
+            session_max_turns: sharedMaxTurns(g.sharedMaxTurns),
+            ...(['swipe', 'regenerate'].includes(data.type) ? { session_reset: true } : {}),
+        } : {}),
+    };
 }
 
 /** Shared by the ready-event hook and tests; does not touch other connections. */
@@ -893,7 +977,7 @@ export function geminiSessionRows(session) {
     if (!isPlainObject(session)) return [];
     const rows = [
         ['Native conversation', sessionText(session.conversationId)],
-        ['State', session.expired ? 'Expired (reset or Adaptive rebuild required)' : sessionText(session.state ?? session.status)],
+        ['State', session.expired ? 'Expired (reset, or rebuild in Adaptive/Shared mode)' : sessionText(session.state ?? session.status)],
         ['Completed turns', sessionCount(session.turnCount ?? session.turns)],
         ['Last action', sessionText(session.lastAction)],
         ['Last reason', sessionText(session.lastReason)],
@@ -901,6 +985,15 @@ export function geminiSessionRows(session) {
         ['Updated', sessionDate(session.updatedAt)],
         ['Retention expires', sessionDate(session.expiresAt)],
     ];
+    if (session.mode) rows.push(['Session mode', session.mode === 'shared' ? 'Shared (experimental)'
+        : session.mode === 'exact' ? 'Exact history' : sessionText(session.mode)]);
+    if (session.contextPolicy) rows.push(['Context policy', sessionText(session.contextPolicy)]);
+    if (session.lastWorkload) rows.push(['Last workload', sessionText(session.lastWorkload)]);
+    if (session.mode === 'shared') {
+        rows.push(['Submitted bytes (estimate)', sessionCount(session.submittedBytes)]);
+        rows.push(['Rebuild after completed calls', sessionCount(session.maxTurns)]);
+        rows.push(['Submitted byte budget', sessionCount(session.contextBudgetBytes)]);
+    }
     const totals = session.cumulativeUsage ?? session.usage;
     for (const [key, label] of [
         ['input_tokens', 'CLI totals: input tokens'], ['cache_read_tokens', 'CLI totals: cache read tokens'],
@@ -909,6 +1002,11 @@ export function geminiSessionRows(session) {
     if (isPlainObject(session.lastUsage)) {
         rows.push(['Last request prompt tokens', sessionCount(session.lastUsage.prompt_tokens)]);
         rows.push(['Last request cache read tokens', sessionCount(session.lastUsage.prompt_tokens_details?.cached_tokens)]);
+        const prompt = session.lastUsage.prompt_tokens;
+        const cached = session.lastUsage.prompt_tokens_details?.cached_tokens;
+        const uncached = Number.isSafeInteger(prompt) && Number.isSafeInteger(cached) && cached >= 0 && cached <= prompt
+            ? prompt - cached : undefined;
+        rows.push(['Last request uncached prompt tokens', sessionCount(uncached)]);
         rows.push(['Last request completion tokens', sessionCount(session.lastUsage.completion_tokens)]);
         rows.push(['Last request reasoning tokens', sessionCount(session.lastUsage.completion_tokens_details?.reasoning_tokens)]);
     }
@@ -1066,19 +1164,29 @@ function boot() {
     let sessionGen = 0;
     let sessionInspected = false;
     let sessionResetBusy = false;
+    const sharedBlockedScopes = new Set();
+    let disposeSharedMacro = null;
+
+    function currentGeminiContext() {
+        const current = globalThis.SillyTavern.getContext();
+        const settings = getSettings();
+        if (settings.gemini.sessionMode !== 'shared'
+            || !sharedBlockedScopes.has(geminiChatIdentity(current, settings.gemini.clientId))) return current;
+        return { ...current, chatMetadata: { ...current.chatMetadata, [GEMINI_SESSION_EPOCH_KEY]: null } };
+    }
 
     function onSettingsReady(data) {
         try {
             if (disposed) return;
             const settings = getSettings();
-            injectRequestSettings(data, settings, globalThis.SillyTavern.getContext(), yamlLib());
+            injectRequestSettings(data, settings, currentGeminiContext(), yamlLib());
         } catch (err) {
             console.error(`${TAG} failed to inject settings`, err);
         }
     }
 
     function currentGeminiScope() {
-        return geminiSessionScope(getSettings(), globalThis.SillyTavern.getContext());
+        return geminiSessionScope(getSettings(), currentGeminiContext());
     }
 
     async function refreshGeminiSession() {
@@ -1087,11 +1195,11 @@ function boot() {
         sessionInspected = true;
         const gen = ++sessionGen;
         const settings = getSettings();
-        const current = globalThis.SillyTavern.getContext();
+        const current = currentGeminiContext();
         const scope = geminiSessionScope(settings, current);
         box.removeAttribute('aria-busy');
         if (!settings.enabled || settings.gemini.sessionMode === 'stateless') {
-            box.textContent = 'Session reuse is off. Choose Adaptive or Persistent to keep a native Antigravity conversation for this chat.';
+            box.textContent = 'Session reuse is off. Choose Adaptive, Persistent or Shared to keep a native Antigravity conversation for this chat.';
             return;
         }
         if (settings.gemini.backend === 'api') {
@@ -1109,7 +1217,7 @@ function boot() {
             if (gen !== sessionGen || disposed || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
             box.replaceChildren();
             if (!result?.session) {
-                box.textContent = 'No retained native session for this chat. The next supported narrative request will start one.';
+                box.textContent = 'No retained native session for this chat. The next supported request will start one.';
                 return;
             }
             for (const [label, value] of geminiSessionRows(result.session)) box.append(row(label, value));
@@ -1138,6 +1246,7 @@ function boot() {
         // A new epoch is independent of the old mapping. A request already in
         // flight can finish, but cannot reattach its conversation after reset.
         current.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = epoch;
+        sharedBlockedScopes.delete(identity);
         try {
             await current.saveMetadata();
             if (disposed) return;
@@ -1146,7 +1255,7 @@ function boot() {
                 toast?.warning?.('The chat changed while its reset was being saved. Reopen the original chat and check the session before continuing.', 'Subscriptions');
                 return;
             }
-            toast?.success?.('The next narrative request will start a new native conversation. Existing Antigravity history is retained by the CLI.', 'Subscriptions');
+            toast?.success?.('The next supported request will start a new native conversation. Existing Antigravity history is retained by the CLI.', 'Subscriptions');
             await refreshGeminiSession();
         } catch (err) {
             // Keep the new epoch in memory: reverting it could resume an old
@@ -1166,6 +1275,34 @@ function boot() {
             box.textContent = 'Current chat changed. Refresh to inspect its native session.';
         }
         if (sessionInspected) void refreshGeminiSession();
+    }
+
+    function onSharedHistoryChanged(reason) {
+        if (disposed) return;
+        const current = globalThis.SillyTavern.getContext();
+        const change = rotateGeminiSharedEpoch(getSettings(), current);
+        if (!change) return;
+        ++sessionGen;
+        const box = document.getElementById('st_subs_gemini_session');
+        box?.removeAttribute('aria-busy');
+        if (change.blocked) {
+            const firstFailure = !sharedBlockedScopes.has(change.identity);
+            sharedBlockedScopes.add(change.identity);
+            if (box) box.textContent = 'Shared session reuse is blocked after a history change. Save the chat and use Reset session before continuing.';
+            if (firstFailure) toast?.error?.('Cannot safely reset Shared history: secure session IDs or saved chat metadata are unavailable. Requests will stay stateless. Save the chat, then use Reset session.', 'Subscriptions');
+            return;
+        }
+        sharedBlockedScopes.delete(change.identity);
+        if (box) box.textContent = `Shared session reset: ${reason}. The next supported request will start a new native conversation.`;
+        // The epoch was changed before saving so a same-tick profile expansion
+        // cannot attach to the old conversation. A failed save must not undo it.
+        try {
+            Promise.resolve(current.saveMetadata()).catch((err) => {
+                if (!disposed) toast?.error?.(`Shared session reset in this tab, but metadata could not be saved: ${errorText(err)}. Save the chat before reloading.`, 'Subscriptions');
+            });
+        } catch (err) {
+            toast?.error?.(`Shared session reset in this tab, but metadata could not be saved: ${errorText(err)}. Save the chat before reloading.`, 'Subscriptions');
+        }
     }
 
     function onGenerationEnded() {
@@ -1428,9 +1565,10 @@ function boot() {
 
             const [sessionLabel, sessionSelect] = makeSelectRow('Native chat sessions', 'stSubsGeminiSessionMode', GEMINI_SESSION_MODES, settings.gemini.sessionMode, (v) => {
                 settings.gemini.sessionMode = oneOf(GEMINI_SESSION_MODES, v, 'stateless');
+                updateSessionControls();
                 saveSettingsDebounced();
                 void refreshGeminiSession();
-            }, { stateless: 'Off (fresh conversation per request) — default', adaptive: 'Adaptive (resume compatible turns; rebuild when context changes)', persistent: 'Persistent (reject incompatible context until reset)' });
+            }, { stateless: 'Off (fresh conversation per request) — default', adaptive: 'Adaptive (resume compatible turns; rebuild when context changes)', persistent: 'Persistent (reject incompatible context until reset)', shared: 'Shared (experimental: chat and opted-in extension tasks)' });
             gemini.append(sessionLabel, sessionSelect);
             gemini.append(makeHelp(
                 'Adaptive reuses this chat’s native Antigravity conversation when the previous context still matches; edits, swipes, ' +
@@ -1439,8 +1577,8 @@ function boot() {
             ));
             gemini.append(makeHelp(
                 'Each saved character or group chat has its own session. Continue, impersonation and quiet/background generations ' +
-                'stay stateless unless the caller explicitly supplies a separate auxiliary session. Connection Manager profiles ' +
-                'need their own explicit session settings; they do not inherit this chat’s identity.',
+                'stay stateless unless the caller explicitly supplies session settings. Shared mode lets auxiliary Connection Manager ' +
+                'profiles join the current chat using the opt-in preset snippet below.',
             ));
             const ttlLabel = el('label', 'st-subs-label', 'Idle session retention (minutes)');
             ttlLabel.htmlFor = 'stSubsGeminiSessionTtl';
@@ -1451,17 +1589,85 @@ function boot() {
             ttlInput.min = '1';
             ttlInput.max = '10080';
             ttlInput.step = '1';
-            ttlInput.value = String(settings.gemini.sessionTtlMinutes);
+            ttlInput.value = String(settings.gemini.sessionMode === 'shared' ? settings.gemini.sharedTtlMinutes : settings.gemini.sessionTtlMinutes);
             ttlInput.addEventListener('change', () => {
                 const value = ttlInput.valueAsNumber;
                 const valid = Number.isInteger(value) && value >= 1 && value <= 10080;
                 ttlInput.classList.toggle('st-subs-invalid', !valid);
                 ttlInput.setAttribute('aria-invalid', valid ? 'false' : 'true');
                 if (!valid) return;
-                settings.gemini.sessionTtlMinutes = value;
+                settings.gemini[settings.gemini.sessionMode === 'shared' ? 'sharedTtlMinutes' : 'sessionTtlMinutes'] = value;
                 saveSettingsDebounced();
             });
-            gemini.append(ttlLabel, ttlInput, makeHelp('1–10,080 minutes; default 360. This controls how long the plugin keeps an idle session mapping, not Antigravity’s cache lifetime. It does not delete CLI history.'));
+            gemini.append(ttlLabel, ttlInput, makeHelp('1–10,080 minutes. Shared defaults to 30; Adaptive/Persistent retain their separate setting (default 360). Each completed call refreshes the idle timeout. This is the plugin’s mapping lifetime, not Antigravity’s cache lifetime, and does not delete CLI history.'));
+
+            const sharedControls = el('div', 'st-subs-shared-controls');
+            sharedControls.append(makeHelp(
+                'Shared sends the complete current request into one native conversation, even when assembled prompts change. ' +
+                'Requests in that scope run one at a time. Earlier prompts and auxiliary replies remain in native history; ' +
+                'current snapshots cannot erase them. Explicit edits, deletions, swipes and regeneration start a fresh conversation. ' +
+                'A request must fit the CLI input limit (about 180,000 UTF-8 bytes); larger snapshots are rejected before generation. ' +
+                'Shared can reuse native cached history while resending the current prompt, so cache savings vary.',
+            ));
+            const maxTurnsLabel = el('label', 'st-subs-label', 'Shared calls before rebuilding');
+            maxTurnsLabel.htmlFor = 'stSubsGeminiSharedMaxTurns';
+            const maxTurnsInput = document.createElement('input');
+            maxTurnsInput.id = 'stSubsGeminiSharedMaxTurns';
+            maxTurnsInput.className = 'text_pole';
+            maxTurnsInput.type = 'number';
+            maxTurnsInput.min = '2';
+            maxTurnsInput.max = '200';
+            maxTurnsInput.step = '1';
+            maxTurnsInput.value = String(settings.gemini.sharedMaxTurns);
+            maxTurnsInput.addEventListener('change', () => {
+                const value = maxTurnsInput.valueAsNumber;
+                const valid = Number.isInteger(value) && value >= 2 && value <= 200;
+                maxTurnsInput.classList.toggle('st-subs-invalid', !valid);
+                maxTurnsInput.setAttribute('aria-invalid', valid ? 'false' : 'true');
+                if (!valid) return;
+                settings.gemini.sharedMaxTurns = value;
+                saveSettingsDebounced();
+            });
+            sharedControls.append(maxTurnsLabel, maxTurnsInput, makeHelp('2–200 completed calls; default 32, counting chat and extension requests together. The session also rebuilds before estimated submitted content exceeds 720,000 bytes. This bounds accumulated history; it is not a measurement of native context or cache size.'));
+            sharedControls.append(el('b', null, 'Join an auxiliary Connection Manager profile'));
+            sharedControls.append(makeHelp(
+                'Use the same Subscriptions endpoint and Gemini model as the main chat. In the auxiliary profile’s saved Chat Completion ' +
+                'preset, add this to Custom API → Include Body, save the preset, and select it in that profile. ' +
+                'The extension must include the preset when making requests (the Connection Manager default). ' +
+                'Keep the main chat’s preset unchanged. The macro reads the current saved chat and reset epoch on each call; ' +
+                'switching chats or resetting requires no recopy. Requests made without a preset do not join automatically. ' +
+                'Finish or cancel background jobs before switching chats; the macro uses the chat active when its request is assembled.',
+            ));
+            const profileBody = document.createElement('textarea');
+            profileBody.className = 'text_pole';
+            profileBody.rows = 3;
+            profileBody.readOnly = true;
+            profileBody.value = GEMINI_SHARED_PROFILE_BODY;
+            profileBody.setAttribute('aria-label', 'Shared auxiliary profile Include Body snippet');
+            const copyProfile = makeButton('st-subs-session-button', 'Copy profile snippet', 'Copy the Shared session Include Body snippet');
+            copyProfile.addEventListener('click', async () => {
+                try {
+                    if (typeof globalThis.navigator?.clipboard?.writeText !== 'function') throw new Error('Clipboard unavailable');
+                    await globalThis.navigator.clipboard.writeText(GEMINI_SHARED_PROFILE_BODY);
+                    toast?.success?.('Copied. Add this to the auxiliary profile’s saved preset Include Body.', 'Subscriptions');
+                } catch {
+                    profileBody.focus();
+                    profileBody.select();
+                    toast?.info?.('The snippet is selected. Copy it and paste into the auxiliary profile’s saved preset Include Body.', 'Subscriptions');
+                }
+            });
+            sharedControls.append(profileBody, copyProfile);
+            if (!disposeSharedMacro) sharedControls.append(makeHelp('The shared profile macro could not be registered on this SillyTavern version. Update SillyTavern before using the auxiliary profile snippet. Main chat Shared mode is still available.'));
+            gemini.append(sharedControls);
+            function updateSessionControls() {
+                const shared = settings.gemini.sessionMode === 'shared';
+                sharedControls.hidden = !shared;
+                ttlInput.value = String(shared ? settings.gemini.sharedTtlMinutes : settings.gemini.sessionTtlMinutes);
+                ttlLabel.textContent = shared ? 'Shared idle session retention (minutes)' : 'Idle session retention (minutes)';
+                ttlInput.classList.remove('st-subs-invalid');
+                ttlInput.setAttribute('aria-invalid', 'false');
+            }
+            updateSessionControls();
             gemini.append(makeCheckboxRow('Enable session diagnostics (metadata only)', 'stSubsGeminiDiagnostics', settings.gemini.diagnostics, (v) => {
                 settings.gemini.diagnostics = v;
                 saveSettingsDebounced();
@@ -1514,16 +1720,29 @@ function boot() {
     if (!settings.gemini.clientId) settings.gemini.clientId = createGeminiSessionNonce(ctx) ?? '';
     if (JSON.stringify(settings) !== before) saveSettingsDebounced();
 
+    try { disposeSharedMacro = registerGeminiSharedMacro(ctx, getSettings, currentGeminiContext); }
+    catch (err) { console.error(`${TAG} Shared profile macro could not be registered`, err); }
+
     const drawer = addExtensionSettings(settings);
     eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
     if (eventTypes.CHAT_CHANGED) eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
     if (eventTypes.GENERATION_ENDED) eventSource.on(eventTypes.GENERATION_ENDED, onGenerationEnded);
+    const sharedHistoryHandlers = [
+        [eventTypes.MESSAGE_EDITED, 'message edited'],
+        [eventTypes.MESSAGE_DELETED, 'message deleted'],
+        [eventTypes.MESSAGE_SWIPED, 'swipe changed'],
+    ].filter(([type]) => type).map(([type, reason]) => [type, () => onSharedHistoryChanged(reason)]);
+    for (const [type, handler] of sharedHistoryHandlers) eventSource.on(type, handler);
 
     self.dispose = () => {
         disposed = true;
         try { eventSource.removeListener?.(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady); } catch { /* ignore */ }
         try { if (eventTypes.CHAT_CHANGED) eventSource.removeListener?.(eventTypes.CHAT_CHANGED, onChatChanged); } catch { /* ignore */ }
         try { if (eventTypes.GENERATION_ENDED) eventSource.removeListener?.(eventTypes.GENERATION_ENDED, onGenerationEnded); } catch { /* ignore */ }
+        for (const [type, handler] of sharedHistoryHandlers) {
+            try { eventSource.removeListener?.(type, handler); } catch { /* ignore */ }
+        }
+        try { disposeSharedMacro?.(); } catch { /* ignore */ }
         drawer.remove();
     };
     console.log(`${TAG} UI extension v${UI_VERSION} loaded from ${here}`);

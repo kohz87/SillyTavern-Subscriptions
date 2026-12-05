@@ -2,7 +2,7 @@
 
 ## Baseline and environment
 
-Remote baseline: `fffa8329c457a12fab8b3dd87396156b9a497b08`, tree `57ebb57cfe3a078f11ef487e33cceaf7072a2414`. Previously reported v3.3.0 results (409 tests, 14 scoped Z3 obligations) are historical, not rerun. Current Node: 22.16.0. Local repository connector returned 429; container cannot clone GitHub. No live provider calls, credentials, quota, or remote writes.
+Remote baseline: `fffa8329c457a12fab8b3dd87396156b9a497b08`, tree `57ebb57cfe3a078f11ef487e33cceaf7072a2414`. Previously reported v3.3.0 results (409 tests, 14 scoped Z3 obligations) are historical, not rerun. Current Node: 22.16.0. Local repository connector returned 429; container cannot clone GitHub. No live provider calls, credentials, quota, or remote writes during the original offline preparation.
 
 ## Executed
 
@@ -24,9 +24,13 @@ Three synthetic scenarios, each 120 requests (30 narrative and 90 auxiliary) per
 
 Inspected exact baseline source blobs and required edit anchors via GitHub. The guarded installer validates all modified baseline blobs before writing a separate worktree. Existing version test assertion is updated only for the new version. New files checked for syntax. The installer itself has not run against a complete real checkout here. Three added frontend/settings contract tests are supplied and will run when applying on a host.
 
+## Remote publication
+
+With explicit user approval, published the prepared preview in implementation commit `531321f162e799bb373caf41898779cf71928bd1` (tree `ce8a5e013ad8dc173fcbf017ea1eec0e60429862`) on `feature/gemini-shared-incremental`. Checked the pinned baseline blob IDs and unique edit anchors; verified all 14 new file blobs against the original package and compared the complete Git tree (nine modified baseline files, no deletions). This is a publication/integrity check, not a new execution of the test suite. No live AGY quota consumed.
+
 ## Remaining gates
 
-- Actual guarded apply, full modified-source syntax checks and all focused/config tests on complete baseline checkout.
+- Check out the published preview in an isolated worktree; run full modified-source syntax checks and all focused/config tests on the complete repository.
 - Existing `npm test` regression suite on supported Node 18 and 24, plus full mocked CLI integration. Do not silently skip or weaken old tests.
 - Extend scoped proof coverage, run proof harness if Z3 available; no new formal proof count is claimed. Local reconstruction tests do not prove model interpretation or native retention.
 - Live acceptance across normal, long mixed, failure/reset/rollback and semantic scenarios. The 3,000-5,000 fresh-token target has not been demonstrated. Do not infer it from wire-byte reduction or cache ratios.

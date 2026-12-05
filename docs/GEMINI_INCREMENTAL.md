@@ -6,7 +6,7 @@ This preview is based on the known 3.3.0 commit `fffa8329c457a12fab8b3dd87396156
 
 ## Before enabling
 
-Apply the supplied guarded patch on a separate worktree, run all tests (`npm install`, `npm test`), and check the Node versions and existing CLI regression suite. Do not deploy the preview before these checks. Commit locally in the new branch. For live testing, update both plugin and frontend to the reviewed new branch using the user's existing installation procedure. Restart SillyTavern and refresh the browser. Keep the 3.3.0 installation available for rollback. Do not change or reset the original checkout to recover a failed preview.
+Fetch the published `feature/gemini-shared-incremental` branch into a separate worktree, run all tests (`npm install`, `ST_ROOT=<SillyTavern-root> npm test`), and check the Node versions and existing CLI regression suite. Do not deploy the preview before these checks. Preserve existing local changes and commits. For live testing, update both plugin and frontend to the reviewed new branch using the user's existing installation procedure. Restart SillyTavern and refresh the browser. Keep the 3.3.0 installation available for rollback. Do not change or reset the original checkout to recover a failed preview.
 
 ## Settings
 
@@ -69,4 +69,4 @@ With authorization, use copies of the same representative chat/state for Snapsho
 
 ## Rollback
 
-Switch Shared context policy to Snapshot and reset the current chat session if needed. This returns to full-snapshot submission on a new native conversation and leaves previous AGY history alone. If the preview itself causes problems, restore both plugin and frontend to your unchanged `feature/gemini-native-sessions` 3.3.0 installation using your normal Git update procedure. Restart SillyTavern and hard-refresh the browser. Do not destroy the separate worktree or its checkpoint records; retain it for investigation. No remote publication is part of this package.
+Switch Shared context policy to Snapshot and reset the current chat session if needed. This returns to full-snapshot submission on a new native conversation and leaves previous AGY history alone. If the preview itself causes problems, restore both plugin and frontend to your unchanged `feature/gemini-native-sessions` 3.3.0 installation using your normal Git update procedure. Restart SillyTavern and hard-refresh the browser. Do not destroy the separate worktree or its checkpoint records; retain it for investigation. The preview is published on its own experimental branch; no merge to the baseline or main is included.

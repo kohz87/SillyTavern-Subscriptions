@@ -1,0 +1,166 @@
+TAP version 13
+# Subtest: exact segmentation preserves whitespace, unicode and long single lines
+ok 1 - exact segmentation preserves whitespace, unicode and long single lines
+  ---
+  duration_ms: 1.452454
+  type: 'test'
+  ...
+# Subtest: cold packet reconstructs the complete request including names and current instructions
+ok 2 - cold packet reconstructs the complete request including names and current instructions
+  ---
+  duration_ms: 6.071589
+  type: 'test'
+  ...
+# Subtest: warm packet saves submitted bytes without dropping the current action
+ok 3 - warm packet saves submitted bytes without dropping the current action
+  ---
+  duration_ms: 3.311929
+  type: 'test'
+  ...
+# Subtest: same text in separate roles/scopes and repeated occurrences is not collapsed semantically
+ok 4 - same text in separate roles/scopes and repeated occurrences is not collapsed semantically
+  ---
+  duration_ms: 2.89261
+  type: 'test'
+  ...
+# Subtest: single change, insertion, reorder, removal and reactivation reconstruct exactly
+ok 5 - single change, insertion, reorder, removal and reactivation reconstruct exactly
+  ---
+  duration_ms: 3.994316
+  type: 'test'
+  ...
+# Subtest: explicit system approvals are exact; modified or unapproved rules remain literal
+ok 6 - explicit system approvals are exact; modified or unapproved rules remain literal
+  ---
+  duration_ms: 2.290424
+  type: 'test'
+  ...
+# Subtest: current mixed message requires exact explicit approvals and unique current action anchor
+ok 7 - current mixed message requires exact explicit approvals and unique current action anchor
+  ---
+  duration_ms: 7.631534
+  type: 'test'
+  ...
+# Subtest: trailing task instructions always literal
+ok 8 - trailing task instructions always literal
+  ---
+  duration_ms: 1.985816
+  type: 'test'
+  ...
+# Subtest: unsupported metadata, multipart, prefill and absent current user fall back whole
+ok 9 - unsupported metadata, multipart, prefill and absent current user fall back whole
+  ---
+  duration_ms: 1.081667
+  type: 'test'
+  ...
+# Subtest: auxiliary snapshot advances token age without replacing narrative definitions
+ok 10 - auxiliary snapshot advances token age without replacing narrative definitions
+  ---
+  duration_ms: 1.935331
+  type: 'test'
+  ...
+# Subtest: auxiliary distance refreshes approved instructions on next narrative, not historical prose
+ok 11 - auxiliary distance refreshes approved instructions on next narrative, not historical prose
+  ---
+  duration_ms: 3.603699
+  type: 'test'
+  ...
+# Subtest: refresh at narrative age and manual nonce are independent triggers
+ok 12 - refresh at narrative age and manual nonce are independent triggers
+  ---
+  duration_ms: 4.357492
+  type: 'test'
+  ...
+# Subtest: corrupt state, conflicting and missing definitions fail closed
+ok 13 - corrupt state, conflicting and missing definitions fail closed
+  ---
+  duration_ms: 2.514871
+  type: 'test'
+  ...
+# Subtest: encoded limit fallback keeps exact snapshot; no unknown references on later seed
+ok 14 - encoded limit fallback keeps exact snapshot; no unknown references on later seed
+  ---
+  duration_ms: 3.853784
+  type: 'test'
+  ...
+# Subtest: options validate bounds; local estimator is independent of provider counters
+ok 15 - options validate bounds; local estimator is independent of provider counters
+  ---
+  duration_ms: 0.208394
+  type: 'test'
+  ...
+# Subtest: property: 500 deterministic randomized segmentation inputs round-trip exactly
+ok 16 - property: 500 deterministic randomized segmentation inputs round-trip exactly
+  ---
+  duration_ms: 317.362051
+  type: 'test'
+  ...
+# Subtest: property: 200 generated mutations, removals, insertions and interleaved calls preserve active request
+ok 17 - property: 200 generated mutations, removals, insertions and interleaved calls preserve active request
+  ---
+  duration_ms: 133.613196
+  type: 'test'
+  ...
+# Subtest: real session transaction: narrative, extension, narrative, extension retains ID and exact active manifest
+ok 18 - real session transaction: narrative, extension, narrative, extension retains ID and exact active manifest
+  ---
+  duration_ms: 27.108881
+  type: 'test'
+  ...
+# Subtest: failure, discard and cancellation invalidate the registry before any subsequent reuse
+ok 19 - failure, discard and cancellation invalidate the registry before any subsequent reuse
+  ---
+  duration_ms: 18.999739
+  type: 'test'
+  ...
+# Subtest: overlap and queuing use the latest committed registry, not an earlier snapshot
+ok 20 - overlap and queuing use the latest committed registry, not an earlier snapshot
+  ---
+  duration_ms: 7.264203
+  type: 'test'
+  ...
+# Subtest: token budget reconstruction triggered by extension clears all previous references
+ok 21 - token budget reconstruction triggered by extension clears all previous references
+  ---
+  duration_ms: 11.928125
+  type: 'test'
+  ...
+# Subtest: oversized request rejected without disturbing previous retained mapping
+ok 22 - oversized request rejected without disturbing previous retained mapping
+  ---
+  duration_ms: 8.754564
+  type: 'test'
+  ...
+# Subtest: checkpoint binding prevents copying valid registry between native sessions
+ok 23 - checkpoint binding prevents copying valid registry between native sessions
+  ---
+  duration_ms: 15.132974
+  type: 'test'
+  ...
+# Subtest: snapshot remains unchanged and policy switching rebuilds
+ok 24 - snapshot remains unchanged and policy switching rebuilds
+  ---
+  duration_ms: 8.11359
+  type: 'test'
+  ...
+# Subtest: idle expiration, reset, call limit and epoch isolation retain existing boundaries
+ok 25 - idle expiration, reset, call limit and epoch isolation retain existing boundaries
+  ---
+  duration_ms: 20.047955
+  type: 'test'
+  ...
+# Subtest: provider cache usage cannot inflate local age
+ok 26 - provider cache usage cannot inflate local age
+  ---
+  duration_ms: 4.333475
+  type: 'test'
+  ...
+1..26
+# tests 26
+# suites 0
+# pass 26
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 565.969986

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.4.0 (experimental preview): Shared Incremental context policy
+
+- Opt-in exact-text references for older plain-text history and explicitly approved reusable spans; current task and unclassified instructions remain literal. Shared Snapshot remains the default.
+- Bounded hash-only registry and ordered active manifest; deterministic refresh by estimated appended-token distance, narrative age and manual marker. Auxiliary calls remain full snapshots and advance distance. Rebuild at configurable soft token budget plus existing hard byte/call/idle/reset guards.
+- Add settings, candidate inspection, metadata-only diagnostics and regression tests. References are model instructions, not native pointers; older history remains present. Provider-side recall and live savings require acceptance testing.
+- See `docs/GEMINI_INCREMENTAL.md` and `.codex/` for limitations and verification status.
+
 ## 3.3.0 — experimental Shared Gemini sessions (preview)
 
 - Add an explicit Shared mode for chat and opted-in extension tasks to use one

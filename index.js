@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.3.0';
+export const UI_VERSION = '3.4.0';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -61,6 +61,7 @@ export const GEMINI_SESSION_MODES = ['stateless', 'adaptive', 'persistent', 'sha
 export const GEMINI_SESSION_TTL_MINUTES = 360;
 export const GEMINI_SHARED_TTL_MINUTES = 30;
 export const GEMINI_SHARED_MAX_TURNS = 32;
+export const GEMINI_INCREMENTAL_REFRESH_KEY = 'subscriptions_gemini_instruction_refresh';
 export const GEMINI_SESSION_EPOCH_KEY = 'subscriptions_gemini_session_epoch';
 export const GEMINI_SHARED_MACRO = 'subscriptions_gemini_shared';
 export const GEMINI_SHARED_PROFILE_BODY = `subscriptions:\n  provider: gemini\n  gemini: {{${GEMINI_SHARED_MACRO}}}`;
@@ -79,6 +80,8 @@ export const defaultSettings = {
         backend: 'subscription', effort: 'auto', sessionMode: 'stateless',
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
         sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS,
+        contextPolicy: 'snapshot', instructionRefreshTokens: 16000, instructionRefreshTurns: 3,
+        contextBudgetTokens: 64000, reusableBlockHashes: [],
     },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
@@ -97,6 +100,9 @@ const sessionString = (v, maxLength) => typeof v === 'string' && v.trim().length
 const sessionTtl = (v, fallback = GEMINI_SESSION_TTL_MINUTES) => Number.isInteger(v) && v >= 1 && v <= 10080 ? v : fallback;
 const sharedTtl = (v) => sessionTtl(v, GEMINI_SHARED_TTL_MINUTES);
 const sharedMaxTurns = (v) => Number.isInteger(v) && v >= 2 && v <= 200 ? v : GEMINI_SHARED_MAX_TURNS;
+const incrementalInt = (v, min, max, fallback) => Number.isSafeInteger(v) && v >= min && v <= max ? v : fallback;
+const reusableHashes = (v) => Array.isArray(v) && v.length <= 256
+    ? [...new Set(v.filter((h) => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h)))] : [];
 const sessionNonce = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(v) ? v : undefined;
 
 // One provider-field contract serves persisted settings and request injection.
@@ -214,6 +220,11 @@ export function normalizeSettings(s) {
     g.sessionTtlMinutes = sessionTtl(g.sessionTtlMinutes);
     g.sharedTtlMinutes = sharedTtl(g.sharedTtlMinutes);
     g.sharedMaxTurns = sharedMaxTurns(g.sharedMaxTurns);
+    g.contextPolicy = oneOf(['snapshot', 'incremental'], g.contextPolicy, 'snapshot');
+    g.instructionRefreshTokens = incrementalInt(g.instructionRefreshTokens, 1024, 131072, 16000);
+    g.instructionRefreshTurns = incrementalInt(g.instructionRefreshTurns, 1, 32, 3);
+    g.contextBudgetTokens = incrementalInt(g.contextBudgetTokens, 8192, 262144, 64000);
+    g.reusableBlockHashes = reusableHashes(g.reusableBlockHashes);
     g.diagnostics = asBool(g.diagnostics, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
@@ -369,6 +380,35 @@ export function geminiSessionScope(settings, context) {
  * macros for Connection Manager preset requests even when its main ready event
  * is bypassed. Read the current chat on EVERY expansion, never a cached scope.
  */
+// Standalone panel: the auto-installed copy cannot import a backend module.
+// Only opt-in Shared requests carry these fields; preserve old wire defaults.
+export function geminiIncrementalFields(g, context, { narrative = false, manual = null } = {}) {
+    const policy = manual?.context_policy ?? g.contextPolicy;
+    if (policy !== 'incremental') return {};
+    const fields = {
+        context_policy: 'incremental',
+        instruction_refresh_tokens: incrementalInt(manual?.instruction_refresh_tokens ?? g.instructionRefreshTokens, 1024, 131072, 16000),
+        instruction_refresh_narrative_turns: incrementalInt(manual?.instruction_refresh_narrative_turns ?? g.instructionRefreshTurns, 1, 32, 3),
+        session_context_budget_tokens: incrementalInt(manual?.session_context_budget_tokens ?? g.contextBudgetTokens, 8192, 262144, 64000),
+    };
+    if (!narrative) return fields;
+    const approvals = reusableHashes(g.reusableBlockHashes);
+    fields.reusable_block_hashes = approvals;
+    fields.instruction_refresh_nonce = sessionString(context?.chatMetadata?.[GEMINI_INCREMENTAL_REFRESH_KEY], 96) ?? '0';
+    // The raw latest user text is only a protective exact-match anchor, and
+    // only sent locally when the user approved reusable blocks. The backend
+    // refuses current-user reuse if it cannot locate that anchor uniquely.
+    if (approvals.length && Array.isArray(context?.chat)) {
+        for (let i = context.chat.length - 1; i >= 0; i--) {
+            const latest = context.chat[i];
+            if (latest?.is_user !== true || latest?.is_system === true) continue;
+            if (typeof latest.mes === 'string' && latest.mes.length <= 32768 && latest.mes.trim()) fields.protected_current_text = latest.mes;
+            break;
+        }
+    }
+    return fields;
+}
+
 export function buildGeminiSharedMacro(settings, context) {
     const g = isPlainObject(settings?.gemini) ? settings.gemini : {};
     const scope = geminiSessionScope(settings, context);
@@ -379,6 +419,7 @@ export function buildGeminiSharedMacro(settings, context) {
         ...(enabled ? {
             ...scope, workload: 'extension', session_ttl_minutes: sharedTtl(g.sharedTtlMinutes),
             session_max_turns: sharedMaxTurns(g.sharedMaxTurns), diagnostics: g.diagnostics === true,
+            ...geminiIncrementalFields(g, context),
         } : { session_mode: 'stateless', workload: 'unspecified' }),
     };
     // Older ST macro engines run built-ins AFTER extension macros. Escape
@@ -467,6 +508,7 @@ export function buildGeminiSessionOptions(settings, data = {}, context = {}, man
                 diagnostics: asBool(manual.diagnostics, base.diagnostics),
                 ...(manual.session_mode === 'shared' ? {
                     session_max_turns: sharedMaxTurns(manual.session_max_turns ?? g.sharedMaxTurns),
+                    ...geminiIncrementalFields(g, context, { manual }),
                     ...(manual.session_reset === true ? { session_reset: true } : {}),
                 } : {}),
             };
@@ -483,6 +525,7 @@ export function buildGeminiSessionOptions(settings, data = {}, context = {}, man
         ...base, session_mode: mode, ...scope,
         ...(mode === 'shared' ? {
             session_max_turns: sharedMaxTurns(g.sharedMaxTurns),
+            ...geminiIncrementalFields(g, context, { narrative: true }),
             ...(['swipe', 'regenerate'].includes(data.type) ? { session_reset: true } : {}),
         } : {}),
     };
@@ -989,6 +1032,20 @@ export function geminiSessionRows(session) {
         : session.mode === 'exact' ? 'Exact history' : sessionText(session.mode)]);
     if (session.contextPolicy) rows.push(['Context policy', sessionText(session.contextPolicy)]);
     if (session.lastWorkload) rows.push(['Last workload', sessionText(session.lastWorkload)]);
+    if (session.contextPolicy === 'incremental') {
+        rows.push(['Estimated appended context tokens', sessionCount(session.estimatedContextTokens)]);
+        rows.push(['Estimated context token budget', sessionCount(session.incrementalBudgetTokens)]);
+        rows.push(['Active reusable blocks', sessionCount(session.activeReusableBlocks)]);
+        if (isPlainObject(session.lastIncremental)) {
+            rows.push(['Last encoding', sessionText(session.lastIncremental.encoding)]);
+            rows.push(['Last original wire bytes', sessionCount(session.lastIncremental.originalBytes)]);
+            rows.push(['Last submitted wire bytes', sessionCount(session.lastIncremental.submittedBytes)]);
+            rows.push(['Last avoided wire bytes (may be negative)', String(session.lastIncremental.avoidedBytes ?? 'Unavailable')]);
+            rows.push(['Last reused blocks', sessionCount(session.lastIncremental.reusedBlocks)]);
+            rows.push(['Last refreshed blocks', sessionCount(session.lastIncremental.refreshedBlocks)]);
+            if (session.lastIncremental.fallbackReason) rows.push(['Snapshot fallback', sessionText(session.lastIncremental.fallbackReason)]);
+        }
+    }
     if (session.mode === 'shared') {
         rows.push(['Submitted bytes (estimate)', sessionCount(session.submittedBytes)]);
         rows.push(['Rebuild after completed calls', sessionCount(session.maxTurns)]);
@@ -1629,6 +1686,71 @@ function boot() {
                 saveSettingsDebounced();
             });
             sharedControls.append(maxTurnsLabel, maxTurnsInput, makeHelp('2–200 completed calls; default 32, counting chat and extension requests together. The session also rebuilds before estimated submitted content exceeds 720,000 bytes. This bounds accumulated history; it is not a measurement of native context or cache size.'));
+            const [policyLabel, policySelect] = makeSelectRow('Shared context policy', 'stSubsGeminiContextPolicy',
+                ['snapshot', 'incremental'], settings.gemini.contextPolicy, (v) => {
+                    settings.gemini.contextPolicy = oneOf(['snapshot', 'incremental'], v, 'snapshot');
+                    updateIncrementalControls();
+                    saveSettingsDebounced();
+                    if (sessionInspected) void refreshGeminiSession();
+                }, { snapshot: 'Snapshot (existing behavior)', incremental: 'Incremental (experimental references)' });
+            sharedControls.append(policyLabel, policySelect);
+            const incrementalControls = el('div', 'st-subs-shared-controls');
+            incrementalControls.append(makeHelp('Incremental retains exact reusable blocks through model-interpreted references. It cannot erase old AGY history or guarantee recall. Current state and unapproved instructions stay literal. Auxiliary tasks remain snapshots. Policy changes rebuild on the next request.'));
+            for (const [key, labelText, id, min, max] of [
+                ['instructionRefreshTokens', 'Approved block refresh distance (estimated appended tokens)', 'stSubsIncrementalDistance', 1024, 131072],
+                ['instructionRefreshTurns', 'Maximum narrative turns before approved block refresh', 'stSubsIncrementalTurns', 1, 32],
+                ['contextBudgetTokens', 'Rebuild at estimated context tokens', 'stSubsIncrementalBudget', 8192, 262144],
+            ]) {
+                const label = el('label', 'st-subs-label', labelText);
+                label.htmlFor = id;
+                const input = document.createElement('input');
+                input.id = id;
+                input.className = 'text_pole';
+                input.type = 'number';
+                input.min = String(min); input.max = String(max); input.step = '1';
+                input.value = String(settings.gemini[key]);
+                input.addEventListener('change', () => {
+                    const value = input.valueAsNumber;
+                    const valid = Number.isSafeInteger(value) && value >= min && value <= max;
+                    input.classList.toggle('st-subs-invalid', !valid);
+                    input.setAttribute('aria-invalid', valid ? 'false' : 'true');
+                    if (valid) { settings.gemini[key] = value; saveSettingsDebounced(); }
+                });
+                incrementalControls.append(label, input);
+            }
+            const hashesLabel = el('label', 'st-subs-label', 'Approved noncritical reusable block hashes (optional)');
+            hashesLabel.htmlFor = 'stSubsIncrementalApprovedHashes';
+            const hashesInput = document.createElement('textarea');
+            hashesInput.id = 'stSubsIncrementalApprovedHashes';
+            hashesInput.className = 'text_pole';
+            hashesInput.rows = 4;
+            hashesInput.value = settings.gemini.reusableBlockHashes.join('\n');
+            hashesInput.addEventListener('change', () => {
+                const values = hashesInput.value.trim() ? hashesInput.value.trim().split(/\s+/u) : [];
+                const valid = values.length <= 256 && values.every((v) => /^[a-f0-9]{64}$/.test(v));
+                hashesInput.classList.toggle('st-subs-invalid', !valid);
+                hashesInput.setAttribute('aria-invalid', valid ? 'false' : 'true');
+                if (valid) { settings.gemini.reusableBlockHashes = reusableHashes(values); saveSettingsDebounced(); }
+            });
+            incrementalControls.append(hashesLabel, hashesInput, makeHelp('Use scripts/incremental-candidates.mjs on a locally exported messages JSON to identify exact spans. Never approve current state, critical behavioral/output instructions or user actions. Without approvals only older plain-text history is eligible. Current-user spans additionally require a unique exact action anchor.'));
+            const forceRefresh = makeButton('st-subs-session-button', 'Refresh reusable blocks next narrative', 'Resubmit applicable approved/reused blocks on the next narrative request');
+            forceRefresh.addEventListener('click', () => {
+                const ctx = globalThis.SillyTavern.getContext();
+                if (!geminiSessionScope(settings, ctx) || !isPlainObject(ctx.chatMetadata) || typeof ctx.saveMetadata !== 'function') {
+                    toast?.warning?.('A saved chat with metadata is required.', 'Subscriptions'); return;
+                }
+                try {
+                    const value = sessionNonce(createGeminiSessionNonce(ctx));
+                    if (!value) throw new Error('Nonce unavailable');
+                    ctx.chatMetadata[GEMINI_INCREMENTAL_REFRESH_KEY] = value;
+                    Promise.resolve(ctx.saveMetadata()).catch(() => toast?.warning?.('Could not save refresh marker.', 'Subscriptions'));
+                    toast?.info?.('Applicable blocks will refresh on the next narrative request.', 'Subscriptions');
+                } catch { toast?.warning?.('Could not request an instruction refresh.', 'Subscriptions'); }
+            });
+            incrementalControls.append(forceRefresh);
+            sharedControls.append(incrementalControls);
+            function updateIncrementalControls() { incrementalControls.hidden = settings.gemini.contextPolicy !== 'incremental'; }
+            updateIncrementalControls();
             sharedControls.append(el('b', null, 'Join an auxiliary Connection Manager profile'));
             sharedControls.append(makeHelp(
                 'Use the same Subscriptions endpoint and Gemini model as the main chat. In the auxiliary profile’s saved Chat Completion ' +

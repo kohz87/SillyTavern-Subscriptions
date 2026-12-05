@@ -1,0 +1,219 @@
+{
+  "node": "v22.16.0",
+  "measurement": "Local wire bytes and transaction latency; no provider calls. Generated content only.",
+  "scenarios": [
+    {
+      "name": "ordinary",
+      "parameters": {
+        "history": 4,
+        "lore": 12,
+        "blockLines": 6,
+        "auxLines": 8
+      },
+      "rows": [
+        {
+          "policy": "stateless",
+          "calls": 120,
+          "wireBytes": 330560,
+          "narrativeWireBytes": 237290,
+          "rebuilds": 0,
+          "refreshedBlocks": 0,
+          "referenceRequests": 0,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 0,
+          "maxWireBytes": 7913,
+          "localMs": 2.7,
+          "wireReductionVsSnapshotPct": 12.65,
+          "narrativeReductionVsSnapshotPct": 4.41
+        },
+        {
+          "policy": "snapshot",
+          "calls": 120,
+          "wireBytes": 378410,
+          "narrativeWireBytes": 248240,
+          "rebuilds": 4,
+          "refreshedBlocks": 0,
+          "referenceRequests": 0,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 2874,
+          "maxWireBytes": 8278,
+          "localMs": 201.43,
+          "wireReductionVsSnapshotPct": 0,
+          "narrativeReductionVsSnapshotPct": 0
+        },
+        {
+          "policy": "incremental",
+          "calls": 120,
+          "wireBytes": 310852,
+          "narrativeWireBytes": 180682,
+          "rebuilds": 4,
+          "refreshedBlocks": 0,
+          "referenceRequests": 30,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 4272,
+          "maxWireBytes": 9400,
+          "localMs": 193.33,
+          "wireReductionVsSnapshotPct": 17.85,
+          "narrativeReductionVsSnapshotPct": 27.21
+        },
+        {
+          "policy": "incremental-approved",
+          "calls": 120,
+          "wireBytes": 283445,
+          "narrativeWireBytes": 153275,
+          "rebuilds": 4,
+          "refreshedBlocks": 14,
+          "referenceRequests": 30,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 4489,
+          "maxWireBytes": 9443,
+          "localMs": 173.38,
+          "wireReductionVsSnapshotPct": 25.1,
+          "narrativeReductionVsSnapshotPct": 38.26
+        }
+      ]
+    },
+    {
+      "name": "large_mutated",
+      "parameters": {
+        "history": 8,
+        "lore": 100,
+        "blockLines": 18,
+        "auxLines": 15
+      },
+      "rows": [
+        {
+          "policy": "stateless",
+          "calls": 120,
+          "wireBytes": 1498850,
+          "narrativeWireBytes": 1330370,
+          "rebuilds": 0,
+          "refreshedBlocks": 0,
+          "referenceRequests": 0,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 0,
+          "maxWireBytes": 44349,
+          "localMs": 7.88,
+          "wireReductionVsSnapshotPct": 3.09,
+          "narrativeReductionVsSnapshotPct": 0.82
+        },
+        {
+          "policy": "snapshot",
+          "calls": 120,
+          "wireBytes": 1546700,
+          "narrativeWireBytes": 1341320,
+          "rebuilds": 4,
+          "refreshedBlocks": 0,
+          "referenceRequests": 0,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 4351,
+          "maxWireBytes": 44714,
+          "localMs": 205.07,
+          "wireReductionVsSnapshotPct": 0,
+          "narrativeReductionVsSnapshotPct": 0
+        },
+        {
+          "policy": "incremental",
+          "calls": 120,
+          "wireBytes": 935620,
+          "narrativeWireBytes": 730240,
+          "rebuilds": 5,
+          "refreshedBlocks": 0,
+          "referenceRequests": 30,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 9544,
+          "maxWireBytes": 47158,
+          "localMs": 298.87,
+          "wireReductionVsSnapshotPct": 39.51,
+          "narrativeReductionVsSnapshotPct": 45.56
+        },
+        {
+          "policy": "incremental-approved",
+          "calls": 120,
+          "wireBytes": 793502,
+          "narrativeWireBytes": 588122,
+          "rebuilds": 5,
+          "refreshedBlocks": 169,
+          "referenceRequests": 30,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 10958,
+          "maxWireBytes": 47480,
+          "localMs": 235.46,
+          "wireReductionVsSnapshotPct": 48.7,
+          "narrativeReductionVsSnapshotPct": 56.15
+        }
+      ]
+    },
+    {
+      "name": "large_stable",
+      "parameters": {
+        "history": 10,
+        "lore": 150,
+        "blockLines": 25,
+        "auxLines": 18
+      },
+      "rows": [
+        {
+          "policy": "stateless",
+          "calls": 120,
+          "wireBytes": 2395940,
+          "narrativeWireBytes": 2195150,
+          "rebuilds": 0,
+          "refreshedBlocks": 0,
+          "referenceRequests": 0,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 0,
+          "maxWireBytes": 73175,
+          "localMs": 17.47,
+          "wireReductionVsSnapshotPct": 1.96,
+          "narrativeReductionVsSnapshotPct": 0.5
+        },
+        {
+          "policy": "snapshot",
+          "calls": 120,
+          "wireBytes": 2443790,
+          "narrativeWireBytes": 2206100,
+          "rebuilds": 4,
+          "refreshedBlocks": 0,
+          "referenceRequests": 0,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 5085,
+          "maxWireBytes": 73540,
+          "localMs": 240.05,
+          "wireReductionVsSnapshotPct": 0,
+          "narrativeReductionVsSnapshotPct": 0
+        },
+        {
+          "policy": "incremental",
+          "calls": 120,
+          "wireBytes": 1549094,
+          "narrativeWireBytes": 1311404,
+          "rebuilds": 9,
+          "refreshedBlocks": 0,
+          "referenceRequests": 30,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 12435,
+          "maxWireBytes": 76852,
+          "localMs": 324.23,
+          "wireReductionVsSnapshotPct": 36.61,
+          "narrativeReductionVsSnapshotPct": 40.56
+        },
+        {
+          "policy": "incremental-approved",
+          "calls": 120,
+          "wireBytes": 1610190,
+          "narrativeWireBytes": 1372500,
+          "rebuilds": 10,
+          "refreshedBlocks": 380,
+          "referenceRequests": 30,
+          "narrativeFallbacks": 0,
+          "peakCheckpointBytes": 14485,
+          "maxWireBytes": 77324,
+          "localMs": 328.24,
+          "wireReductionVsSnapshotPct": 34.11,
+          "narrativeReductionVsSnapshotPct": 37.79
+        }
+      ]
+    }
+  ]
+}

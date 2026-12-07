@@ -53,7 +53,9 @@ const snapshots = config.snapshots ?? [
     { input_tokens: 27820, output_tokens: 163, thinking_tokens: 148, cache_read_tokens: 42533, total_tokens: 27983 },
 ];
 const cumulative = snapshots[index];
-const usage = Object.fromEntries(Object.entries(cumulative).map(([key, value]) => [key, value - (snapshots[index - 1]?.[key] || 0)]));
+const turnUsage = Object.fromEntries(Object.entries(cumulative).map(([key, value]) => [key, value - (snapshots[index - 1]?.[key] || 0)]));
+const checkpointUsage = config.beforeCheckpoint ?? null;
+const usage = checkpointUsage ? Object.fromEntries(Object.entries(turnUsage).map(([key, value]) => [key, value - (checkpointUsage[key] ?? 0)])) : turnUsage;
 const response = config.response ?? ['First reply.', 'Second reply.', 'Third reply.'][index] ?? 'Another reply.';
 const step = (step_index, data) => out({ event: 'step_update', step_update: { conversation_id: id, step_index, ...data } });
 if (config.emptyError) {
@@ -67,11 +69,12 @@ if (config.emptyError) {
         step(index * 2 + 1, { state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Partial reply.' });
         setInterval(() => {}, 1000);
     } else {
+        if (checkpointUsage) step(index * 2 + 1, { state: 'DONE', step_type: 'checkpoint', usage: checkpointUsage, duration_seconds: 15.858636 });
         if (!config.resultOnly) {
             const fragments = config.fragments ?? [response];
             for (let chunk = 0; chunk < fragments.length; chunk++) {
                 const done = chunk === fragments.length - 1;
-                step(index * 2 + 1, { state: done ? 'DONE' : 'ACTIVE', step_type: 'agent_response', text_delta: fragments[chunk], ...(done && !config.omitStepUsage ? { usage } : {}) });
+                step(index * 2 + 1 + Number(!!checkpointUsage), { state: done ? 'DONE' : 'ACTIVE', step_type: 'agent_response', text_delta: fragments[chunk], ...(done && !config.omitStepUsage ? { usage } : {}) });
             }
         }
         if (!config.omitResult) out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', ...(config.omitFinalResponse ? {} : { response: config.finalResponse ?? response }), usage: cumulative } });
@@ -667,4 +670,30 @@ test('Shared Pool real CLI fixture alternates three resolved models and retains 
     }
     assert.equal(manager.inspect(identity).lanes.length, 3);
     assert.equal(new Set([...first.values()].map(l => l.conversationId)).size, 3);
+});
+
+
+test('completed checkpoint returns the reply but invalidates exact-history reuse, not Shared Snapshot', async () => {
+    const manager = isolatedRegistry();
+    const checkpoint = { input_tokens: 10000, output_tokens: 30, thinking_tokens: 29, cache_read_tokens: 0, total_tokens: 10030 };
+    const exact = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0' };
+    configure({ beforeCheckpoint: checkpoint });
+    const first = await chat(INITIAL_MESSAGES, settingsFor(exact));
+    assert.equal(first.res.statusCode, 200);
+    assert.equal(first.writer.text, REPLIES[0]);
+    assert.equal(first.res.body.usage.prompt_tokens, SNAPSHOTS[0].input_tokens);
+    assert.equal(manager.inspect(exact).state, 'invalid');
+    assert.equal(manager.inspect(exact).lastReason, 'native_checkpoint_observed');
+    configure();
+    const next = [...INITIAL_MESSAGES, { role: 'assistant', content: REPLIES[0] }, { role: 'user', content: 'Continue.' }];
+    const second = await chat(next, settingsFor(exact));
+    assert.equal(second.res.statusCode, 200);
+    assert.ok(!runs().at(-1).args.includes('--conversation'));
+    assert.equal(manager.inspect(exact).state, 'ready');
+
+    const shared = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0', sessionMode: 'shared' };
+    configure({ beforeCheckpoint: checkpoint });
+    const snapshot = await chat(INITIAL_MESSAGES, settingsFor(shared, { sessionMode: 'shared' }));
+    assert.equal(snapshot.res.statusCode, 200);
+    assert.equal(manager.inspect(shared).state, 'ready', 'complete snapshot does not rely on exact old history');
 });

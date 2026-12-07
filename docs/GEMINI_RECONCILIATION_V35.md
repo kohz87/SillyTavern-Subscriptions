@@ -132,3 +132,38 @@ and its contents are never printed. Anonymous occurrence IDs do not establish
 semantic identity, and a removed explicit ID that later reappears starts a
 new revision chain.
 
+
+
+## Phase 3 preview: backend boundary and checkpoint diagnostics
+
+- An explicit API backend request may set subscriptions.gemini.canonical_context
+  to true. It sends the complete canonical messages array exactly, including
+  otherwise filtered empty messages. The upstream API may reject unsupported
+  message shapes; this mode does not silently remove them. The setting is
+  rejected for Auto or Subscription, never silently converted into paid API
+  access. Legacy direct API sanitization remains unchanged when not opted in.
+- Native diagnostics now distinguish the latest completed checkpoint from
+  the latest completed agent response using per-step usage. Old replayed
+  steps are ignored, missing usage is unknown, and cumulative result counters
+  are not active context size.
+- A newly observed checkpoint prevents retaining an exact-history session
+  even when the reply succeeds. Adaptive rebuilds on the next request;
+  Persistent requires a reset. Shared Snapshot still sends complete
+  requests and retains its existing behavior. No cache miss invalidation.
+- The 180 KB AGY safety limit, existing billing checks, frontend and Shared
+  Snapshot transport are unchanged. The native subscription transport is not
+  extended into a raw inference backend.
+
+Run new offline/mock tests (no provider calls):
+```bash
+node --test test/reconciliation.test.js test/context-manifest.test.js test/agy-context-observer.test.js test/gemini-canonical-api.test.js
+```
+
+The loopback HTTP test checks exact wire content and independent requests
+above 180 KB; this is not a measured 40K-token generation or proof that
+every upstream accepts those payloads. Run the full native integration suite
+after installing development dependencies:
+```bash
+npm install --ignore-scripts
+node --test test/gemini-session-integration.test.js test/gemini-usage.test.js
+```

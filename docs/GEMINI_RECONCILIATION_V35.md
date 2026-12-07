@@ -121,3 +121,14 @@ The provider-independent manifest can be integrated with a supported inference
 API without accumulating copies of previous requests. Antigravity's published
 FAQ distinguishes supported native agent interfaces from raw inference proxies:
 https://antigravity.google/docs/faq/
+
+
+The capture analyzer now reports both hypothetical exact-history compatibility
+and a separate native transport decision. It will not authorize a native
+append without explicit nativeReady=true, runtimeMatches=true, and
+checkpointObserved=false. These capture flags are test assertions, not
+provider attestations. The optional descriptors array is interpreted locally
+and its contents are never printed. Anonymous occurrence IDs do not establish
+semantic identity, and a removed explicit ID that later reappears starts a
+new revision chain.
+

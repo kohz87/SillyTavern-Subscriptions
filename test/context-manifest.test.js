@@ -83,7 +83,8 @@ test('transport decisions are identical with warm, cold or unknown cache', () =>
     const old = [s('preset'),u('first')];
     const next = [...old,a('reply'),u('second')];
     const state = { workload:'narrative', previousWorkload:'narrative',
-        previousContext:captureContext(old,'reply') };
+        previousContext:captureContext(old,'reply'), nativeReady:true,
+        runtimeMatches:true, checkpointObserved:false };
     for (const cache of ['warm','cold','unknown']) {
         const append = planContextTransport(next,{...state,transport:'append-only',cache});
         assert.equal(append.action,'append');
@@ -99,7 +100,8 @@ test('moving instructions and hiding history are not safe remote append', () => 
     const old = [s('preset'),u('old'),a('earlier'),u('first'),s('post')];
     const context = captureContext(old,'reply');
     const state = { workload:'narrative', previousWorkload:'narrative',
-        previousContext:context, transport:'append-only' };
+        previousContext:context, transport:'append-only', nativeReady:true,
+        runtimeMatches:true, checkpointObserved:false };
     for (const next of [
         [s('preset'),u('old'),a('earlier'),u('first'),a('reply'),u('next'),s('post')],
         [s('preset'),u('first'),a('reply'),u('next'),s('post')],
@@ -137,4 +139,17 @@ test('large Unicode canonical request remains complete; no character or byte lim
     const report = describeManifestChanges(manifest,manifest);
     assert.equal(report.retainedBytes,report.currentBytes);
     assert.ok(!JSON.stringify(report).includes('世界'));
+});
+
+test('append-only transport requires positive session and runtime verification', () => {
+    const old = [s('preset'),u('first')], next = [...old,a('reply'),u('second')];
+    const state = { transport:'append-only', workload:'narrative', previousWorkload:'narrative',
+        previousContext:captureContext(old,'reply'), nativeReady:true,
+        runtimeMatches:true, checkpointObserved:false };
+    for (const field of ['nativeReady','runtimeMatches','checkpointObserved']) {
+        const unknown = {...state};
+        delete unknown[field];
+        assert.equal(planContextTransport(next,unknown).action,'rebuild');
+    }
+    assert.equal(planContextTransport(next,state).action,'append');
 });

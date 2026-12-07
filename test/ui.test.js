@@ -660,3 +660,22 @@ test('UI sources: current wording, no fake key', () => {
     assert.ok(!/api_key_custom/.test(src), 'Connect must never touch the Custom API key field');
     assert.ok(!/\.st-subs-row\b/.test(css), 'unused .st-subs-row rules were removed');
 });
+
+
+test('canonical context panel flag is opt-in and only serialized for explicit API backend', () => {
+    const s = fresh();
+    assert.equal(s.gemini.canonicalContext, false);
+    assert.equal(buildSubscriptionsBlock(s).gemini.canonical_context, undefined);
+    s.gemini.canonicalContext = true;
+    for (const backend of ['subscription', 'auto', 'api']) {
+        s.gemini.backend = backend;
+        const result = buildSubscriptionsBlock(s).gemini;
+        assert.equal(result.backend, backend);
+        assert.equal(result.canonical_context, backend === 'api' ? true : undefined);
+    }
+    for (const invalid of ['true', 1, {}, null]) {
+        s.gemini.canonicalContext = invalid;
+        assert.equal(buildSubscriptionsBlock(s).gemini.canonical_context, undefined);
+        assert.equal(normalizeSettings(structuredClone(s)).gemini.canonicalContext, false);
+    }
+});

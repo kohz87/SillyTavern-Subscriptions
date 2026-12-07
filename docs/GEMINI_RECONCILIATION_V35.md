@@ -167,3 +167,36 @@ after installing development dependencies:
 npm install --ignore-scripts
 node --test test/gemini-session-integration.test.js test/gemini-usage.test.js
 ```
+
+
+## Phase 4 preview: opt-in UI and live acceptance
+
+The Gemini panel now has an optional "Preserve exact canonical context (API
+only)" setting. It is off by default and serializes canonical_context only
+when the user explicitly selects API key only. Switching back to Auto or
+Subscription omits the flag. The existing Shared Pool selection and native
+input limit are unchanged. UI version remains at the baseline while testing
+this branch; no production auto-install or version migration is requested.
+
+For one end-to-end live test, run the following on the host from this isolated
+worktree after npm install. The probe starts a temporary authenticated loopback
+HTTP handler from the actual plugin, sends one synthetic large request to the
+official Gemini API, verifies three random markers and requires reported input
+of at least 40,000 tokens. It prints only aggregate results. It never uses
+AGY, silently falls back, contacts the installed SillyTavern listener or sends
+your campaign data. A live API call may be charged separately from your
+subscription; run it only if you explicitly choose that billing route.
+
+```bash
+read -rsp 'Gemini API key: ' GEMINI_API_KEY; echo
+export GEMINI_API_KEY
+node scripts/live-canonical-probe.mjs --live gemini-4-hydrogen
+unset GEMINI_API_KEY
+```
+
+Run the script without --live to see usage without making a provider request.
+A missing key or an invalid model argument prevents a request. Actual
+provider availability, tokenizer usage, model behavior, and caching are
+not established until the live result is returned. This does not resolve
+the subscription-only request limit. No live run has been executed by the
+author.

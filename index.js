@@ -76,7 +76,7 @@ export const defaultSettings = {
     claude: { backend: 'subscription', effort: 'auto', thinking: 'adaptive', identityMode: false, useResume: true, fastMode: false },
     codex: { backend: 'subscription', effort: 'auto', serviceTier: 'standard', reasoningSummary: 'auto', verbosity: 'default' },
     gemini: {
-        backend: 'subscription', effort: 'auto', sessionMode: 'stateless',
+        backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false,
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
         sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false,
     },
@@ -216,6 +216,7 @@ export function normalizeSettings(s) {
     g.sharedMaxTurns = sharedMaxTurns(g.sharedMaxTurns);
     g.sharedPool = asBool(g.sharedPool, false);
     g.diagnostics = asBool(g.diagnostics, false);
+    g.canonicalContext = asBool(g.canonicalContext, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
     s.notices = Array.isArray(s.notices) ? [...new Set(s.notices.filter((n) => NOTICE_IDS.includes(n)))] : [];
@@ -312,6 +313,7 @@ export function buildSubscriptionsBlock(s, data = {}, geminiSession = null) {
     };
     for (const provider of PROVIDER_KEYS) block[provider] = providerSettings(provider, s?.[provider], true);
     Object.assign(block.gemini, geminiSession);
+    if (block.gemini.backend === 'api' && s?.gemini?.canonicalContext === true) block.gemini.canonical_context = true;
     return block;
 }
 
@@ -378,6 +380,7 @@ export function buildGeminiSharedMacro(settings, context) {
         && ['subscription', 'auto'].includes(g.backend) && scope;
     const config = {
         ...providerSettings('gemini', g, true),
+        ...(g.backend === 'api' && g.canonicalContext === true ? { canonical_context: true } : {}),
         ...(enabled ? {
             ...scope, workload: 'extension', session_ttl_minutes: sharedTtl(g.sharedTtlMinutes),
             session_max_turns: sharedMaxTurns(g.sharedMaxTurns), diagnostics: g.diagnostics === true,
@@ -1642,6 +1645,12 @@ function boot() {
             const [el2, es] = makeSelectRow('Reasoning effort', 'stSubsGeminiEffort', GEMINI_EFFORTS, settings.gemini.effort, (v) => { settings.gemini.effort = oneOf(GEMINI_EFFORTS, v, 'auto'); saveSettingsDebounced(); }, { auto: 'Auto (from the model name, e.g. …-high)', low: 'Low (fastest)', medium: 'Medium', high: 'High (deepest)' });
             gemini.append(el2, es);
             gemini.append(makeHelp('Antigravity encodes effort in the model id (gemini-3.8-flash-high). Setting it here overrides that suffix where the model offers the level — Gemini 3.1 Pro has High and Low only; an unavailable level is rejected with the list of real ones.'));
+
+            gemini.append(makeCheckboxRow('Preserve exact canonical context (API only)', 'stSubsGeminiCanonicalContext', settings.gemini.canonicalContext === true, (v) => {
+                settings.gemini.canonicalContext = v;
+                saveSettingsDebounced();
+            }));
+            gemini.append(makeHelp('Applies only when Backend is explicitly API key only. Sends the entire current ordered message array without local pruning or filtering, never accumulates previous snapshots, and relies on provider caching. Does not select an API backend, alter billing, or raise the Antigravity CLI limit.'));
 
             const [sessionLabel, sessionSelect] = makeSelectRow('Native chat sessions', 'stSubsGeminiSessionMode', GEMINI_SESSION_MODES, settings.gemini.sessionMode, (v) => {
                 settings.gemini.sessionMode = oneOf(GEMINI_SESSION_MODES, v, 'stateless');

@@ -457,13 +457,27 @@ test('runAgy: a fallback the log only shows later still stops the turn before an
 test('runAgy: persistent rate limiting ends the turn with a 429 instead of waiting out the watchdog', async () => {
     resetEnv({ FAKE_AGY_SCENARIO: 'ratelimit' });
     const t0 = Date.now();
-    await assert.rejects(runAgy({ prompt: 'p', model: 'm', onText: noText }), (err) => err.httpStatus === 429 && /rate limiting/.test(err.message) && !err.refusal);
+    await assert.rejects(runAgy({ prompt: 'p', model: 'm', onText: noText, firstOutputMs: 10000, timeoutMs: 12000 }), (err) => {
+        assert.equal(err.httpStatus, 429, err.message);
+        assert.match(err.message, /rate limiting/);
+        assert.ok(!err.refusal);
+        return true;
+    });
     assert.ok(Date.now() - t0 < 5000);
     assert.ok(await waitGone(dump().pid));
+});
 
-    // other upstream errors: the watchdog reports the last one and its status
+test('runAgy: watchdog preserves the last upstream 503 instead of treating it as silence', async () => {
+    // Allow the fake Node CLI to start under parallel test load. The actual
+    // production watchdog is unchanged; still require the reported upstream
+    // status/message, not a timeout 504 or a refusal 422.
     resetEnv({ FAKE_AGY_SCENARIO: 'unavailable' });
-    await assert.rejects(runAgy({ prompt: 'p', model: 'm', onText: noText, firstOutputMs: 400 }), (err) => err.httpStatus === 503 && /HTTP 503 UNAVAILABLE/.test(err.message));
+    await assert.rejects(runAgy({ prompt: 'p', model: 'm', onText: noText, firstOutputMs: 3000, timeoutMs: 12000 }), (err) => {
+        assert.equal(err.httpStatus, 503, err.message);
+        assert.match(err.message, /HTTP 503 UNAVAILABLE/);
+        assert.ok(!err.refusal);
+        return true;
+    });
     assert.ok(await waitGone(dump().pid));
 });
 

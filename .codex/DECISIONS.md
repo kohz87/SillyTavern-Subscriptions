@@ -12,3 +12,7 @@
 
 ## 3.4.2
 Fix request admission before expanding observability. The live profile can have Custom source while its saved preset uses makersuite. Wrap the live context's ChatCompletionService.processRequest only, with explicit opt-in marker and configured endpoint matching; never implicitly use another preset, overwrite an explicit body, or affect other providers. Use the existing validated macro builder and guarded live context. Preserve caller args, promise, and disposal semantics. No backend, reset, billing policy, or provider-session changes.
+
+
+## 3.4.3
+The user confirmed 3.4.2 on a real host. Session Intelligence is built from that exact parent, not from Incremental. Use a separate bounded metadata journal keyed by the existing group. Recording is opt-in via diagnostics; no prompt text, raw scope, arbitrary errors or fingerprint in the journal. Scope is current chat/epoch, not global/account history. Known-only per-turn metrics, conservative forecast, observational positional comparison. Per-lane reset must validate membership and generation under the existing group lock; no automatic retry. Bridge refresh is a side observer for nonstream macro-expanded requests and preserves original return/promise. No modifications to routing policy, native CLI, folding, context validation, hard/soft retention budgets or provider usage accounting.

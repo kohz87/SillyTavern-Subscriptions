@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.4.3 (preview): Session Intelligence
+
+- Add an opt-in bounded metadata journal and per-lane history, weighted cache share, measured fresh input, completion splits, timeline, and conservative completed-call forecast.
+- Measure exact same-position message redundancy without altering prompts. Keep per-turn usage separate from cumulative CLI counters.
+- Add scoped, generation-guarded lane reset and explicit JSON diagnostics export. Existing pool-wide epoch reset and routing remain unchanged.
+- Refresh inspected session details after opted-in nonstreaming auxiliary calls, and label stateless AGY routing explicitly.
+- Separate the 429 and upstream-503 watchdog fixtures; preserve production runner behavior and strict expected statuses.
+- Keep the 3.4.2 runtime fingerprint, Snapshot policy, native execution and retention limits. See `docs/GEMINI_SESSION_INTELLIGENCE.md` for limits, privacy and verification.
+
 ## 3.4.2 (preview): Shared profile compatibility
 
 - Fix auxiliary admission when a Connection Manager Custom profile uses a Chat Completion preset saved under another API source. SillyTavern can otherwise omit Custom Include Body before applying the profile's source override.

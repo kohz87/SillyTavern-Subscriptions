@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.4.2';
+export const UI_VERSION = '3.4.3';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -442,17 +442,20 @@ export function prepareGeminiSharedProfileRequest(data, options, settings, conte
  * Preserve receiver, optional arguments, return value, cancellation and the
  * original provider error. Disposing our wrapper must not remove later hooks.
  */
-export function installGeminiSharedProfileBridge(service, getSettings, getContext) {
+export function installGeminiSharedProfileBridge(service, getSettings, getContext, onComplete = null) {
     const original = service?.processRequest;
     if (typeof original !== 'function' || typeof getSettings !== 'function' || typeof getContext !== 'function') return null;
     let disposed = false;
     function wrapped(...args) {
+        let scope = null;
         if (!disposed && args[0]?.chat_completion_source === 'custom') {
             try {
                 const settings = getSettings();
-                const next = prepareGeminiSharedProfileRequest(args[0], args[1], settings, getContext());
+                const current = getContext();
+                const next = prepareGeminiSharedProfileRequest(args[0], args[1], settings, current);
                 if (next !== args[0]) {
                     args[0] = next;
+                    if (typeof onComplete === 'function' && !next.stream) scope = geminiSessionScope(settings, current);
                     if (settings.gemini?.diagnostics === true) console.log(TAG + ' auxiliary Shared macro expanded');
                 }
             } catch {
@@ -460,7 +463,15 @@ export function installGeminiSharedProfileBridge(service, getSettings, getContex
                 console.warn(TAG + ' could not expand auxiliary Shared macro; forwarding original request');
             }
         }
-        return Reflect.apply(original, this, args);
+        const result = Reflect.apply(original, this, args);
+        if (scope) {
+            const notify = () => {
+                if (!disposed) try { onComplete(scope); } catch { /* observational only */ }
+            };
+            // Do not replace the caller's promise, consume its stream or retry.
+            void Promise.resolve(result).then(value => { if (typeof value !== 'function') notify(); }, notify);
+        }
+        return result;
     }
     service.processRequest = wrapped;
     return () => {
@@ -1003,7 +1014,7 @@ function timeoutSignal(ms) {
 }
 
 /** Shared bounded fallback. Authentication failures never try another origin. */
-export async function pluginFetch(routePath, listenerPath, settings, timeoutMs = 20000, { body, sameOriginHeaders, fetchImpl = globalThis.fetch } = {}) {
+export async function pluginFetch(routePath, listenerPath, settings, timeoutMs = 20000, { body, sameOriginHeaders, fetchImpl = globalThis.fetch, fallback = true } = {}) {
     const base = normalizeUrl(settings.endpointBase) || DEFAULT_BASE;
     const request = body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) };
     const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
@@ -1018,7 +1029,7 @@ export async function pluginFetch(routePath, listenerPath, settings, timeoutMs =
             return await res.json();
         } catch (err) {
             errors.push(`${label}: ${errorText(err)}`);
-            if (err?.status === 401 || err?.status === 403) break;
+            if (!fallback || err?.status === 401 || err?.status === 403) break;
         }
     }
     throw new Error(errors.join('; '));
@@ -1027,7 +1038,7 @@ export async function pluginFetch(routePath, listenerPath, settings, timeoutMs =
 /** Use ST's CSRF headers only on the same-origin route, never on a listener URL. */
 function fetchGeminiSession(scope, settings, context) {
     return pluginFetch('/gemini/session', '/gemini/session', settings, 15000, {
-        body: scope, sameOriginHeaders: context.getRequestHeaders?.(),
+        body: scope.session_pool === true ? { ...scope, include_telemetry: true } : scope, sameOriginHeaders: context.getRequestHeaders?.(),
     });
 }
 
@@ -1093,6 +1104,70 @@ export function geminiSessionRows(session) {
     if (session.usageWarning) rows.push(['Usage note', sessionText(session.usageWarning)]);
     return rows;
 }
+
+// Session Intelligence uses only per-turn counters, never cumulative CLI
+// counters. Unknown telemetry remains unknown, even when other calls report 0.
+const metricCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+export function geminiTurnMetrics(usage) {
+    const prompt = metricCount(usage?.prompt_tokens);
+    const completion = metricCount(usage?.completion_tokens);
+    const c = metricCount(usage?.prompt_tokens_details?.cached_tokens);
+    const r = metricCount(usage?.completion_tokens_details?.reasoning_tokens);
+    const cached = prompt !== null && c !== null && c <= prompt ? c : null;
+    const reasoning = completion !== null && r !== null && r <= completion ? r : null;
+    return { prompt, cached, fresh: cached === null ? null : prompt - cached, completion, reasoning,
+        visible: reasoning === null ? null : completion - reasoning };
+}
+
+export function summarizeGeminiHistory(events, laneId = null) {
+    const all = (Array.isArray(events) ? events : []).filter(e => e && (!laneId || e.laneId === laneId));
+    const routed = all.filter(e => e.action === 'new' || e.action === 'resume');
+    const retained = routed.filter(e => e.outcome === 'retained');
+    const metrics = retained.map(e => geminiTurnMetrics(e.usage));
+    const measured = metrics.filter(m => m.fresh !== null);
+    const outputs = metrics.filter(m => m.reasoning !== null);
+    const sum = (items, field) => items.length ? metricCount(items.reduce((n, m) => n + m[field], 0)) : null;
+    const fresh = sum(measured, 'fresh'), cached = sum(measured, 'cached');
+    const denominator = fresh === null || cached === null ? null : metricCount(fresh + cached);
+    const resumes = routed.filter(e => e.action === 'resume').length;
+    return { events: all.length, routed: routed.length, retained: retained.length, resumes,
+        failed: routed.filter(e => e.outcome === 'failed').length,
+        discarded: routed.filter(e => e.outcome === 'discarded').length,
+        resets: all.filter(e => e.outcome === 'reset').length,
+        measured: measured.length, measuredOutputs: outputs.length, fresh, cached,
+        reasoning: sum(outputs, 'reasoning'), visible: sum(outputs, 'visible'),
+        cacheRate: denominator > 0 ? cached / denominator : null,
+        meanFresh: fresh !== null ? fresh / measured.length : null,
+        resumeShare: routed.length ? resumes / routed.length : null };
+}
+
+// Forecast the remaining *completed* calls conservatively using only recent
+// retained requests in the current native generation. A new request's actual
+// bytes/response, expiry, errors or manual reset can invalidate the forecast.
+export function estimateGeminiLaneCalls(lane, events) {
+    const limit = metricCount(lane?.maxTurns), turns = metricCount(lane?.turnCount);
+    const budget = metricCount(lane?.contextBudgetBytes), used = metricCount(lane?.submittedBytes);
+    const calls = limit !== null && turns !== null ? Math.max(0, limit - turns) : null;
+    const bytes = budget !== null && used !== null ? Math.max(0, budget - used) : null;
+    const recent = (Array.isArray(events) ? events : []).filter(e => e?.laneId === lane?.laneId
+        && e.conversationId === lane?.conversationId && e.outcome === 'retained'
+        && metricCount(e.requestBytes) !== null && metricCount(e.responseBytes) !== null).slice(-3);
+    const growth = recent.length ? recent.reduce((sum, e) => sum + e.requestBytes + e.responseBytes, 0) / recent.length : null;
+    return { calls, bytes, samples: recent.length, growth,
+        estimated: lane?.state !== 'ready' || lane?.expired ? 0
+            : calls === null || bytes === null || !(growth > 0) ? null
+                : Math.min(calls, Math.floor(bytes / growth)) };
+}
+
+export function geminiLaneResetBody(scope, lane, diagnostics = false) {
+    if (scope?.session_pool !== true || scope?.session_mode !== 'shared'
+        || typeof lane?.laneId !== 'string' || !/^[a-f0-9]{64}$/.test(lane.laneId)
+        || typeof lane.agentName !== 'string' || !/^st-subscriptions-session-[a-f0-9]{16}-[a-f0-9]{12}$/.test(lane.agentName)) return null;
+    return { ...scope, lane_id: lane.laneId, expected_agent_name: lane.agentName,
+        include_telemetry: true, diagnostics: diagnostics === true };
+}
+
+const percent = value => Number.isFinite(value) ? (100 * value).toFixed(1) + '%' : 'Unavailable';
 
 // ── Settings UI helpers ──
 
@@ -1243,6 +1318,7 @@ function boot() {
     let sessionGen = 0;
     let sessionInspected = false;
     let sessionResetBusy = false;
+    let sessionRefreshTimer = null;
     const sharedBlockedScopes = new Set();
     let disposeSharedMacro = null;
     let disposeSharedProfileBridge = null;
@@ -1269,6 +1345,176 @@ function boot() {
         return geminiSessionScope(getSettings(), currentGeminiContext());
     }
 
+    function scheduleSessionRefresh(scope = currentGeminiScope()) {
+        if (!sessionInspected || disposed || sessionResetBusy || !scope) return;
+        if (JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
+        clearTimeout(sessionRefreshTimer);
+        sessionRefreshTimer = setTimeout(() => {
+            sessionRefreshTimer = null;
+            if (!disposed && !sessionResetBusy && JSON.stringify(currentGeminiScope()) === JSON.stringify(scope)) void refreshGeminiSession();
+        }, 250);
+    }
+
+    async function resetGeminiLane(scope, lane) {
+        if (disposed || sessionResetBusy || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
+        const settings = getSettings();
+        const body = geminiLaneResetBody(scope, lane, settings.gemini.diagnostics);
+        if (!body) return;
+        if (typeof globalThis.confirm === 'function' && !globalThis.confirm('Reset this model/runtime lane only? Other lanes and AGY history will be retained.')) return;
+        sessionResetBusy = true;
+        ++sessionGen;
+        clearTimeout(sessionRefreshTimer);
+        try {
+            // A mutation is never retried on the fallback origin. The server
+            // serializes it and checks the expected generation after waiting.
+            await pluginFetch('/gemini/session/reset', '/gemini/session/reset', settings, 15000, {
+                body, sameOriginHeaders: currentGeminiContext().getRequestHeaders?.(), fallback: false,
+            });
+            if (!disposed) toast?.success?.('Selected native lane reset.', 'Subscriptions');
+        } catch {
+            if (!disposed) toast?.warning?.('Lane reset not confirmed. Refresh the pool; a queued reset may still complete. Do not retry blindly.', 'Subscriptions');
+        } finally {
+            sessionResetBusy = false;
+            if (!disposed && JSON.stringify(currentGeminiScope()) === JSON.stringify(scope)) void refreshGeminiSession();
+        }
+    }
+
+    function renderPoolDashboard(box, result, scope, openSections) {
+        const session = result?.session;
+        const lanes = Array.isArray(session?.lanes) ? session.lanes : [];
+        const telemetry = result?.telemetry;
+        const events = Array.isArray(telemetry?.events) ? telemetry.events.slice(-128) : [];
+        const recording = getSettings().gemini.diagnostics === true;
+        const totals = summarizeGeminiHistory(events);
+        const details = (key, title) => {
+            const section = el('details', 'st-subs-intel-details');
+            section.dataset.sessionSection = key;
+            section.open = openSections.has(key);
+            section.append(el('summary', null, title));
+            return section;
+        };
+        const progress = (parent, label, value, max) => {
+            if (!(Number.isFinite(value) && value >= 0 && Number.isFinite(max) && max > 0)) return;
+            parent.append(row(label, sessionCount(value) + ' / ' + sessionCount(max)));
+            const bar = el('progress', 'st-subs-intel-progress');
+            bar.max = max;
+            bar.value = Math.min(value, max);
+            bar.setAttribute('aria-label', label);
+            parent.append(bar);
+        };
+        box.append(el('b', null, 'Session Intelligence · Shared Pool (Snapshot)'));
+        box.append(row('Retained lanes', sessionCount(lanes.length)));
+        box.append(row('History recording', recording ? 'On (metadata only)' : 'Off'));
+        box.append(makeHelp(telemetry?.available === true
+            ? 'Current chat/epoch: up to 128 events, at most 7 days. Data starts when diagnostics are enabled; older events may be evicted.'
+            : 'History unavailable. Live checkpoint details are still usable.'));
+        if (events.length) {
+            box.append(row('Retained calls in history', sessionCount(totals.retained)));
+            box.append(row('New / resumed routes', totals.routed - totals.resumes + ' / ' + totals.resumes));
+            box.append(row('Discarded / failed', totals.discarded + ' / ' + totals.failed));
+            box.append(row('Weighted cache share', percent(totals.cacheRate)));
+            box.append(row('Measured cache pairs', totals.measured + ' / ' + totals.retained));
+            box.append(row('Fresh input (measured)', sessionCount(totals.fresh)));
+            box.append(row('Cache reads (measured)', sessionCount(totals.cached)));
+            box.append(row('Reasoning / non-reasoning completion', sessionCount(totals.reasoning) + ' / ' + sessionCount(totals.visible)));
+            box.append(row('Measured completion splits', totals.measuredOutputs + ' / ' + totals.retained));
+        }
+        if (!lanes.length) box.append(makeHelp('No retained native lanes. The next supported request will start one.'));
+        for (const [index, lane] of lanes.entries()) {
+            const card = el('section', 'st-subs-intel-lane');
+            const effort = lane.effort ?? (typeof lane.model === 'string' ? lane.model.match(/-(low|medium|high)$/)?.[1] : null);
+            const title = sessionText(lane.model) + (effort ? ' · ' + effort : '');
+            const header = el('div', 'st-subs-intel-heading');
+            header.append(el('b', null, title), el('span', lane.expired || lane.state !== 'ready' ? 'st-subs-tag-warn' : 'st-subs-tag-ok',
+                lane.expired ? 'Expired' : sessionText(lane.state)));
+            card.append(header, makeHelp(sessionText(lane.lastWorkload) + ' · ' + sessionText(lane.conversationId)));
+            const m = geminiTurnMetrics(lane.lastUsage);
+            card.append(row('Last fresh / cached', sessionCount(m.fresh) + ' / ' + sessionCount(m.cached)));
+            card.append(row('Last cache share', percent(m.prompt > 0 && m.cached !== null ? m.cached / m.prompt : null)));
+            card.append(row('Last reasoning / non-reasoning', sessionCount(m.reasoning) + ' / ' + sessionCount(m.visible)));
+            progress(card, 'Completed calls', lane.turnCount, lane.maxTurns);
+            progress(card, 'Submitted-byte budget', lane.submittedBytes, lane.contextBudgetBytes);
+            const estimate = estimateGeminiLaneCalls(lane, events);
+            card.append(row('Estimated completed calls left', estimate.estimated === null ? 'Unavailable'
+                : '~' + estimate.estimated + (estimate.samples ? ' (' + estimate.samples + ' recent)' : '')));
+            const history = summarizeGeminiHistory(events, lane.laneId);
+            if (history.retained) {
+                card.append(row('History cache share', percent(history.cacheRate)));
+                card.append(row('Mean fresh / measured call', history.meanFresh === null ? 'Unavailable' : sessionCount(Math.round(history.meanFresh))));
+                const trend = events.filter(e => e.laneId === lane.laneId && e.outcome === 'retained').slice(-8);
+                const chart = el('div', 'st-subs-intel-trend');
+                chart.append(makeHelp('Recent retained calls · fresh / cached tokens (each row scaled to its own total)'));
+                for (const event of trend) {
+                    const t = geminiTurnMetrics(event.usage);
+                    chart.append(row(sessionDate(event.at), sessionCount(t.fresh) + ' / ' + sessionCount(t.cached)));
+                    if (t.prompt > 0 && t.cached !== null) {
+                        const bar = el('div', 'st-subs-intel-tokenbar');
+                        const fresh = el('span', 'st-subs-intel-fresh');
+                        const cached = el('span', 'st-subs-intel-cached');
+                        fresh.style.width = 100 * t.fresh / t.prompt + '%';
+                        cached.style.width = 100 * t.cached / t.prompt + '%';
+                        bar.setAttribute('aria-label', 'Fresh ' + t.fresh + ', cached ' + t.cached);
+                        bar.append(fresh, cached);
+                        chart.append(bar);
+                    }
+                }
+                const section = details('trend-' + (lane.laneId ?? index), 'Recent token usage');
+                section.append(chart);
+                card.append(section);
+            }
+            const lastSnapshot = events.filter(e => e.laneId === lane.laneId && e.conversationId === lane.conversationId && e.snapshot).at(-1)?.snapshot;
+            if (lastSnapshot) {
+                const section = details('snapshot-' + (lane.laneId ?? index), 'Snapshot redundancy (measurement only)');
+                section.append(row('Serialized message bytes', sessionCount(lastSnapshot.messageBytes)));
+                section.append(row('Unchanged at same positions', sessionCount(lastSnapshot.unchangedBytes)));
+                section.append(row('Identical-message share', percent(lastSnapshot.messageBytes > 0 && Number.isSafeInteger(lastSnapshot.unchangedBytes)
+                    ? lastSnapshot.unchangedBytes / lastSnapshot.messageBytes : null)));
+                for (const role of ['system', 'developer', 'user', 'assistant', 'tool', 'function', 'other']) {
+                    if (lastSnapshot.roles?.[role] > 0) section.append(row(role + ' message bytes', sessionCount(lastSnapshot.roles[role])));
+                }
+                section.append(makeHelp('Exact message bytes only, not token savings or provider cache eligibility. No prompt content is stored.'));
+                card.append(section);
+            }
+            const raw = details('raw-' + (lane.laneId ?? index), 'Native checkpoint details');
+            for (const [label, value] of geminiSessionRows(lane)) raw.append(row(label, value));
+            card.append(raw);
+            if (geminiLaneResetBody(scope, lane)) {
+                const reset = el('button', 'menu_button st-subs-session-button', 'Reset this lane');
+                reset.type = 'button';
+                reset.disabled = lane.state === 'inflight' || sessionResetBusy;
+                reset.addEventListener('click', () => { void resetGeminiLane(scope, lane); });
+                card.append(reset);
+            }
+            box.append(card);
+        }
+        const timeline = details('timeline', 'Session timeline · latest ' + Math.min(events.length, 24) + ' events');
+        for (const event of events.slice(-24).reverse()) {
+            const item = el('div', 'st-subs-intel-event');
+            item.append(row(sessionDate(event.at), [event.model, event.action, event.outcome].filter(Boolean).join(' · ')));
+            item.append(makeHelp([event.reason, event.discardReason, event.httpStatus ? 'HTTP ' + event.httpStatus : null,
+                event.conversationId, event.durationMs == null ? null : event.durationMs + ' ms'].filter(Boolean).join(' · ')));
+            const m = geminiTurnMetrics(event.usage);
+            if (event.outcome === 'retained') item.append(row('Fresh / cached', sessionCount(m.fresh) + ' / ' + sessionCount(m.cached)));
+            timeline.append(item);
+        }
+        box.append(timeline);
+        const exportButton = el('button', 'menu_button st-subs-session-button', 'Export session diagnostics');
+        exportButton.type = 'button';
+        exportButton.addEventListener('click', () => {
+            if (disposed || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
+            const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(),
+                session, telemetry }, null, 2)], { type: 'application/json' }));
+            const a = el('a');
+            a.href = url;
+            a.download = 'subscriptions-session-diagnostics.json';
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        });
+        box.append(exportButton, makeHelp('Forecasts assume recent call sizes and are not provider context or quota limits.'));
+    }
+
     async function refreshGeminiSession() {
         const box = document.getElementById('st_subs_gemini_session');
         if (!box || disposed) return;
@@ -1290,12 +1536,17 @@ function boot() {
             box.textContent = 'A reliable saved chat identity is unavailable. Requests stay stateless. Open a character or group chat; if the problem persists, save the chat and reload.';
             return;
         }
-        box.textContent = 'Checking this chat’s native session…';
+        const openSections = new Set([...box.querySelectorAll('details[data-session-section][open]')].map(node => node.dataset.sessionSection));
+        if (!box.children.length) box.textContent = 'Checking this chat’s native session…';
         box.setAttribute('aria-busy', 'true');
         try {
             const result = await fetchGeminiSession(scope, settings, current);
             if (gen !== sessionGen || disposed || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
             box.replaceChildren();
+            if (scope.session_pool === true && result?.telemetry) {
+                renderPoolDashboard(box, result, scope, openSections);
+                return;
+            }
             if (!result?.session) {
                 box.textContent = 'No retained native session for this chat. The next supported request will start one.';
                 return;
@@ -1349,6 +1600,7 @@ function boot() {
 
     function onChatChanged() {
         ++sessionGen;
+        clearTimeout(sessionRefreshTimer);
         const box = document.getElementById('st_subs_gemini_session');
         if (box) {
             box.removeAttribute('aria-busy');
@@ -1386,7 +1638,7 @@ function boot() {
     }
 
     function onGenerationEnded() {
-        if (sessionInspected && getSettings().gemini.sessionMode !== 'stateless') void refreshGeminiSession();
+        if (getSettings().gemini.sessionMode !== 'stateless') scheduleSessionRefresh();
     }
 
     function renderBadges(settings) {
@@ -1755,7 +2007,7 @@ function boot() {
                 ttlInput.setAttribute('aria-invalid', 'false');
             }
             updateSessionControls();
-            gemini.append(makeCheckboxRow('Enable session diagnostics (metadata only)', 'stSubsGeminiDiagnostics', settings.gemini.diagnostics, (v) => {
+            gemini.append(makeCheckboxRow('Enable session diagnostics and bounded pool history (metadata only)', 'stSubsGeminiDiagnostics', settings.gemini.diagnostics, (v) => {
                 settings.gemini.diagnostics = v;
                 saveSettingsDebounced();
             }));
@@ -1809,7 +2061,7 @@ function boot() {
 
     try { disposeSharedMacro = registerGeminiSharedMacro(ctx, getSettings, currentGeminiContext); }
     catch (err) { console.error(`${TAG} Shared profile macro could not be registered`, err); }
-    try { disposeSharedProfileBridge = installGeminiSharedProfileBridge(ctx.ChatCompletionService, getSettings, currentGeminiContext); }
+    try { disposeSharedProfileBridge = installGeminiSharedProfileBridge(ctx.ChatCompletionService, getSettings, currentGeminiContext, scheduleSessionRefresh); }
     catch { console.warn(TAG + ' Shared profile bridge could not be installed'); }
 
     const drawer = addExtensionSettings(settings);
@@ -1825,6 +2077,7 @@ function boot() {
 
     self.dispose = () => {
         disposed = true;
+        clearTimeout(sessionRefreshTimer);
         try { eventSource.removeListener?.(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady); } catch { /* ignore */ }
         try { if (eventTypes.CHAT_CHANGED) eventSource.removeListener?.(eventTypes.CHAT_CHANGED, onChatChanged); } catch { /* ignore */ }
         try { if (eventTypes.GENERATION_ENDED) eventSource.removeListener?.(eventTypes.GENERATION_ENDED, onGenerationEnded); } catch { /* ignore */ }

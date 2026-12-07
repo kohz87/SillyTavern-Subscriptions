@@ -35,3 +35,20 @@ node --test test/ui-shared-profile-bridge.test.js test/ui-shared-pool.test.js
 ```
 
 The backend and native checkpoint format are unchanged. No session reset is required to install v3.4.2. Do not modify Story Suite or change preset API source merely to join a pool.
+
+
+## 3.4.3 Session Intelligence preview
+
+Parent: `df72f4302128af5ed1514955c968b6ec039e5e51` (user live-validated 3.4.2). The user reported two ready retained lanes, Carbon with three calls and Hydrogen with six calls; both retained their native IDs and reported last-request cache reads. Live conversation identifiers are intentionally omitted. This validates the baseline, not the new dashboard.
+
+Staged implementation/test tree: `f3e876a8bf75f3cbfb5f6bb9b3f2649867e90f9e`.
+
+Executed:
+- All 11 modified/new JS files parsed in a V8 syntax harness after removing ESM import/export syntax for parsing.
+- All 13 focused new test cases (4 INTEL-STORE, 5 INTEL-MANAGER, 4 INTEL-UI) passed against exact staged source in an in-memory V8 harness with lowered ESM and filesystem, hash/UUID, Buffer, URL, AbortSignal, node:test/assert shims. This verifies logic, not actual filesystem/HTTP/browser/AGY integration.
+- All 4 INTEL-STORE tests also passed in actual Node 22.16.0 on a real filesystem. The copied source and test had Git blob IDs 71bbfb69cd353464608c6871414485355e306abf and f46380e4838fca4f82de8face38e31131aea1421, exactly matching the staged tree. No provider calls.
+- Added a real HTTP regression to the existing Express suite (scoped history and lane-reset generation guard); not executed here.
+
+Blockers: direct git access failed DNS; the Windows coding connector returned 429. The complete Node repository, Express integration, old regression suite, actual browser DOM/refresh, watchdog subprocess tests and host acceptance remain outstanding. Do not report them as passed. The reported watchdog failure has not been reproduced; this release splits its two assertions and allows fake-process startup time while preserving expected 429/503 behavior.
+
+Host gate: `node --test test/gemini-session-telemetry.test.js test/gemini-session-intelligence.test.js test/ui-session-intelligence.test.js test/ui-shared-pool.test.js test/ui-shared-profile-bridge.test.js test/gemini-session-http.test.js`, followed by `ST_ROOT="$HOME/SillyTavern" npm test -- --test-concurrency=1`. Verify both actual installed frontend/backend versions and observe cache histories without resetting working lanes just to upgrade.

@@ -249,3 +249,32 @@ test('Shared Pool session HTTP inspection and reset are scoped to the chat and e
         assert.equal(manager.inspect({ ...identity, sessionId: 'other-chat' }).conversationId, 'other');
     });
 });
+
+
+test('Session Intelligence HTTP opt-in history and generation-guarded lane reset preserve the sibling and old response contract', async () => {
+    await withApi(async ({ request, manager }) => {
+        const scope = { ...identity, sessionMode: 'shared', sessionPool: true };
+        for (const model of ['carbon', 'hydrogen']) {
+            await manager.withSession({ identity: scope, mode: 'shared', fingerprint: model, runtimeModel: model,
+                messages, recordTelemetry: true }, async l => l.commit({ conversationId: model, agentHash: 'a'.repeat(64), responseText,
+                    lastUsage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, prompt_tokens_details: { cached_tokens: 50 } } }));
+        }
+        const body = { ...bodyFor(scope), session_pool: true };
+        assert.equal(Object.hasOwn(await (await request('/gemini/session', { body })).json(), 'telemetry'), false);
+        const observed = await (await request('/gemini/session', { body: { ...body, include_telemetry: true } })).json();
+        assert.equal(observed.telemetry.available, true);
+        assert.equal(observed.telemetry.events.length, 2);
+        const b = observed.session.lanes.find(l => l.model === 'hydrogen');
+        const resetBody = { ...body, lane_id: b.laneId, expected_agent_name: b.agentName, diagnostics: true, include_telemetry: true };
+        assert.equal((await request('/gemini/session/reset', { body: { ...resetBody, session_epoch: 'wrong' } })).status, 404);
+        assert.equal((await request('/gemini/session/reset', { body: { ...resetBody, expected_agent_name: 'st-subscriptions-session-' + 'f'.repeat(16) + '-' + 'f'.repeat(12) } })).status, 409);
+        assert.equal((await request('/gemini/session/reset', { body: { ...resetBody, lane_id: '../bad' } })).status, 400);
+        const res = await request('/gemini/session/reset', { body: resetBody });
+        assert.equal(res.status, 200);
+        const data = await res.json();
+        assert.deepEqual(data.session.lanes.map(l => l.model), ['carbon']);
+        assert.equal(data.telemetry.events.at(-1).reason, 'lane_reset');
+        const other = await (await request('/gemini/session', { body: { ...body, session_id: 'other-chat', include_telemetry: true } })).json();
+        assert.deepEqual(other.telemetry.events, []);
+    });
+});

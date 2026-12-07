@@ -82,3 +82,42 @@ rebuild rules, and separate checkpoint vs generation telemetry.
 
 This branch is offline-only. Full host integration and provider behavior
 are not verified by these unit tests.
+
+
+## Phase 2: canonical manifest and transport contract
+
+The real frontend workload is "narrative"; "chat" remains an offline legacy
+alias. Both use exact append verification. Auxiliary tasks remain isolated.
+
+The new context-manifest module builds a hash-only ordered manifest. A trusted
+caller may supply one explicit {id,kind} descriptor per message, with kinds
+static, dynamic, history, task, or unclassified. Without IDs, messages receive
+content-occurrence identities and remain unclassified. This is intentionally
+conservative: role alone does not identify a dynamic world state or a moving
+post-history prompt. Duplicate content retains separate occurrences.
+
+The local patch contract identifies removals, insertions, replacements and
+position changes, and reconstructs the full ordered canonical array from a
+verified base. Patch application checks base and target integrity. Patches
+contain sensitive message data and are not diagnostic or provider payloads.
+
+The transport contract has two choices:
+- canonical: submit the complete current request via a direct inference API;
+- append-only: append only after exact verified history/reply continuity;
+  incompatible changes or checkpoints require a fresh canonical context.
+
+Cache hits/misses are not an input to either decision. No remote mutable
+transport is implemented or assumed. AGY documents checkpoint and resume,
+not exact in-place message deletion/replacement. The direct API path already
+exists in the stable plugin. The manifest does not alter runtime behavior.
+
+Run the expanded offline suite:
+```bash
+node --test test/reconciliation.test.js test/context-manifest.test.js
+```
+
+Phase 2 remains an isolated implementation, not an installed backend change.
+The provider-independent manifest can be integrated with a supported inference
+API without accumulating copies of previous requests. Antigravity's published
+FAQ distinguishes supported native agent interfaces from raw inference proxies:
+https://antigravity.google/docs/faq/

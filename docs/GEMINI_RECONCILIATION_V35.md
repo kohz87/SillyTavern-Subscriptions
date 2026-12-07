@@ -1,0 +1,84 @@
+# v3.5 context reconciliation: phase 1 (offline preview)
+
+Baseline: feature/gemini-shared-profile-bridge at df72f4302128af5ed1514955c968b6ec039e5e51 (3.4.2).
+
+This branch intentionally does not change runtime routing, the UI, existing
+session identities or the 180,000-byte per-message safety guard. It is not a
+release, and checking it out does not enable oversized AGY requests.
+
+## Contract
+
+- SillyTavern's full assembled prompt is canonical. Native conversation
+  history and cache are optimizations, not the authoritative store.
+- A verified exact append requires the complete prior message sequence, the
+  actual delivered assistant reply, and a new instruction in order.
+- A changed preset, dynamic lore, moving post-history instruction, deleted
+  message, regenerated reply, incompatible runtime, invalid session or
+  observed checkpoint must not silently be treated as an exact append.
+- Auxiliary tasks remain isolated full requests in phase 1. Do not claim
+  prompt-based supersession is equivalent to physical deletion or native
+  role isolation.
+- Keep cache lifetime distinct from conversation lifetime; checkpoint steps
+  distinct from final generation steps; never use cumulative result usage
+  as an active context size. Preserve the existing usage tracker.
+- Never increase the per-message guard on the strength of aggregate recall.
+- Verify provider-supported native agent task/session use before wiring any
+  live transport. Official Antigravity headless interfaces support native
+  conversations; Google distinguishes those from prohibited raw inference
+  proxy uses. This offline planner makes no claim about deployment compliance.
+
+## Capture and replay
+
+On the SillyTavern host, save a chronological sequence of actual request JSON
+bodies as local files outside the repository. Capture the Custom chat
+completion request payload in your browser's Network panel, or use an existing
+local capture mechanism. Never share keys, session IDs, or narrative text.
+
+For exact append validation, wrap each saved request with the delivered
+assistant text (copy the actual response that SillyTavern accepted):
+
+```json
+{
+  "lane": "narrative-runtime",
+  "workload": "chat",
+  "request": {
+    "model": "example-model",
+    "messages": [
+      {"role": "system", "content": "example"},
+      {"role": "user", "content": "first"}
+    ]
+  },
+  "responseText": "exact delivered reply"
+}
+```
+
+For auxiliary tasks use workload "extension" and their own explicit lane if
+testing separate runtimes. Use the same lane for captures you intend to
+compare. Set checkpointObserved, reset, runtimeMatches=false, or
+nativeReady=false to simulate the corresponding invalidation. Without a
+verified previous response, the audit will not authorize append. A raw request
+body is also accepted; it supports comparison but not verified append.
+
+```bash
+node --test test/reconciliation.test.js
+node scripts/reconcile-captures.mjs /tmp/captures/01.json /tmp/captures/02.json /tmp/captures/03.json
+```
+
+The script performs no network access and writes nothing. Output is NDJSON
+containing counts and reason codes, not prompts, replies, hashes, session IDs,
+or credentials. Only share that output.
+
+Capture a normal turn, an auxiliary call, another normal turn, a world/lore
+update, an edit or regeneration, and a MemoryBook hide. Include enough exact
+delivered replies to establish the verified append cases.
+
+## Phase 2 gate
+
+Use actual capture reports to decide whether an explicit typed component
+manifest is needed. Do not infer which arbitrary system text is stable from
+role alone. Before transport work, establish supported task interfaces,
+explicit isolation, failure/abort semantics, byte-safe batching, deterministic
+rebuild rules, and separate checkpoint vs generation telemetry.
+
+This branch is offline-only. Full host integration and provider behavior
+are not verified by these unit tests.

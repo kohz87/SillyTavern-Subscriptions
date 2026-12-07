@@ -1,4 +1,4 @@
-# Shared Snapshot runtime pool (3.4.1)
+# Shared Snapshot runtime pool (3.4.1+)
 
 This isolated release is based on the working 3.3.0 commit `fffa8329c457a12fab8b3dd87396156b9a497b08`. It does not contain the 3.4.0 Incremental experiment. All Shared requests send the complete framed current snapshot and use the existing per-request input checks, agent handling, usage accounting, 30-minute default idle retention, 32-call default limit, and 720,000-byte accumulated submitted-content guard. There is no additional token-budget reset.
 
@@ -33,3 +33,11 @@ Local routing does not guarantee provider cache hits, cross-model cache transfer
 ## Tests
 
 `test/gemini-shared-pool.test.js` covers default-limit alternation, runtime/chat/epoch isolation, legacy mode, failure/expiry/call/byte bounds, group reset, serialization, capacity, corrupt metadata, malformed inputs and a deterministic 120-call trace. `test/ui-shared-pool.test.js` covers the actual frontend/macro and request settings contract. Existing fake-CLI and HTTP integration suites gain pool scenarios. Existing tests remain intact except the version assertion and the fake CLI helper accepting an optional model. See the verification checkpoint for tests actually executed.
+
+## 3.4.2: Connection Manager compatibility
+
+The v3.4.1 user-host test established that Carbon resumed but Hydrogen background calls were stateless. The shared `SS_v2_low` preset was saved as `makersuite` even though the AntiGravity Connection Manager profile used Custom. ST 1.18.0 constructs preset generation parameters before applying the profile source override; non-Custom generation omits Custom Include Body, and the profile path bypasses the normal chat settings-ready event.
+
+The user confirmed a browser-only `ChatCompletionService.processRequest` override (Option B) fixed this: Hydrogen first logged `new_session`, then `shared_session`. v3.4.2 installs a narrow equivalent bridge on the live context service, using the existing validated macro builder and reading the current saved chat/epoch on every call. It only expands an explicit macro for the configured Subscriptions Custom Gemini/unified endpoint. The named preset is used only when the request has not explicitly supplied Include Body. AI Studio, Vertex, unrelated endpoints, absent/untagged presets, and already-expanded bodies remain untouched. Disabled/blocked session settings expand stateless, not into another chat's scope. The wrapper is reversible and never retries provider requests.
+
+Keep the existing preset and profile, update both checkouts to v3.4.2, restart ST and hard-refresh to remove the temporary console patch. Do not reset existing lanes just for this frontend-only fix. Verify the configured Subscriptions endpoint matches the profile URL (base, /v1 or /gemini/v1). With diagnostics enabled, the browser reports auxiliary Shared macro expansion; the server should show Hydrogen `sessionPool:true` and resume its original native ID. Check Carbon's existing ID and the pool dashboard, then test an ordinary non-Subscriptions profile unchanged. No changes to Story Suite, preset source, backend routing or pool persistence are needed. See `test/ui-shared-profile-bridge.test.js` for the regression contract. Actual provider cache hits still need measurement.

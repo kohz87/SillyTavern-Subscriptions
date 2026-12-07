@@ -109,11 +109,15 @@ Subscriptions is disabled, the backend is incompatible, or a reliable saved
 chat identity is unavailable, its session configuration is stateless.
 
 This path requires actual macro expansion. Connection Manager's profile
-service bypasses `CHAT_COMPLETION_SETTINGS_READY`, but its preset conversion
-expands Custom Include Body macros through `createGenerationParameters`.
-On the verified release, a missing preset or `includePreset: false` bypasses
-that conversion. Calls that supply a final request directly may also bypass
-it. **Verify that your profile expands the macro and reaches AGY**; an
+service bypasses `CHAT_COMPLETION_SETTINGS_READY`. In particular, ST 1.18.0
+can omit Include Body when the named preset is saved under a non-Custom
+source, even if the connection profile uses Custom. The v3.4.2 profile
+bridge explicitly expands the Shared macro before preset conversion on
+the configured Subscriptions Gemini/unified Custom endpoint, using the
+named preset only if Include Body is not explicitly overridden. See
+[the pool guide](GEMINI_SHARED_POOL.md). A missing preset or
+`includePreset: false` does not opt in automatically. Direct request paths
+that bypass the profile service still require explicit session settings. **Verify that your profile expands the macro and reaches AGY**; an
 arbitrary extension call does not join Shared automatically. A direct caller
 would need to supply the equivalent explicit session fields itself.
 

@@ -19,3 +19,19 @@ ST_ROOT="$HOME/SillyTavern" npm test
 ```
 
 Focused gate: `node --test test/gemini-shared-pool.test.js test/ui-shared-pool.test.js test/gemini-session-integration.test.js test/gemini-session-http.test.js`. Run full suite on supported Node 18/24. After pass, enable pool, reset chat epoch and verify actual provider IDs, counters, failure and reset on A/B/A/C/B/A.
+
+
+## 3.4.2 compatibility-only patch
+
+Parent: `d00f97e31dd1cd3e4751246a522a75d44897e43a`. User-host evidence: the panel showed one retained Carbon lane, two completed calls, and 27,039 cached tokens on the second call. Seven Hydrogen calls had no native-session suffix and no pool checkpoint. The user's actual `SS_v2_low` preset had source `makersuite`, contained the macro, and its macro expansion returned pooled Shared settings. The browser-only Option B processRequest override produced `[session new: new_session]` followed by `[session resume: shared_session]` for Hydrogen. This validates the request-admission diagnosis and temporary workaround, not yet the deployed permanent bridge or provider cache-hit ratio.
+
+Executed on exact staged tree `1f89970db32f2531f6a7250127896f76309a1baa`: 7/7 BRIDGE cases and 3/3 existing POOL-UI cases passed in a V8 harness with ESM lowered and URL/AbortController/node:test/assert/clone shims. This tests the real staged frontend helpers and backend request settings parser, with a modeled ST preset conversion. Additionally, 3/3 focused Node 22.16.0 smoke cases passed on copied bridge functions with a mock macro/context: actual WHATWG URL validation, preset source ordering, actual promise/AbortSignal and hook disposal. Neither is a complete ST integration run.
+
+Direct checkout still blocked by GitHub DNS resolution; local coding agent returned HTTP 429. No live provider calls were made. Full repository Node tests, real browser deployment, and independent provider cache counters remain host gates. The previously reported `test/gemini.test.js:457` rate-limit/watchdog assertion is outside this frontend-only patch and remains unresolved; do not mark the full suite green.
+
+Suggested focused host gate (from plugin checkout after updating):
+```bash
+node --test test/ui-shared-profile-bridge.test.js test/ui-shared-pool.test.js
+```
+
+The backend and native checkpoint format are unchanged. No session reset is required to install v3.4.2. Do not modify Story Suite or change preset API source merely to join a pool.

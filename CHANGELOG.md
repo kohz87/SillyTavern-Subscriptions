@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.4.2 (preview): Shared profile compatibility
+
+- Fix auxiliary admission when a Connection Manager Custom profile uses a Chat Completion preset saved under another API source. SillyTavern can otherwise omit Custom Include Body before applying the profile's source override.
+- Expand the existing explicit Shared macro from the actual request's Include Body or its named saved preset, before preset conversion, using the live chat/epoch. Preserve explicit request overrides, other fields and caller options.
+- Only intervene on the configured Subscriptions Gemini/unified Custom endpoint. No automatic opt-in of unrelated or untagged requests; AI Studio and Vertex connections are untouched. Restore the original service on disposal without overwriting later wrappers.
+- Keep all 3.4.1 backend code, lane identities, Snapshot framing, usage accounting and retention unchanged. No reset or migration is required simply to update the panel.
+- User's live browser workaround confirmed Hydrogen new then resume with a makersuite preset. Permanent bridge regression tests and verification limits: `.codex/VERIFICATION.md` and `docs/GEMINI_SHARED_POOL.md`.
+
 ## 3.4.1 (experimental): Shared Snapshot runtime pool
 
 - Rebuilt directly from 3.3.0; no 3.4.0 Incremental references, token-estimate budget, or registry.

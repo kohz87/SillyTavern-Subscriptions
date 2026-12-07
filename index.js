@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.4.1';
+export const UI_VERSION = '3.4.2';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -367,9 +367,9 @@ export function geminiSessionScope(settings, context) {
 }
 
 /**
- * A saved auxiliary preset opts in through this macro. ST expands Include Body
- * macros for Connection Manager preset requests even when its main ready event
- * is bypassed. Read the current chat on EVERY expansion, never a cached scope.
+ * A saved auxiliary preset opts in through this macro. The profile bridge
+ * expands it before Connection Manager preset conversion, which can bypass
+ * the main ready event. Read the current chat on EVERY expansion.
  */
 export function buildGeminiSharedMacro(settings, context) {
     const g = isPlainObject(settings?.gemini) ? settings.gemini : {};
@@ -403,6 +403,70 @@ export function registerGeminiSharedMacro(context, getSettings, getContext) {
         if (disposed) return;
         disposed = true;
         context.unregisterMacro(GEMINI_SHARED_MACRO);
+    };
+}
+
+/**
+ * Connection Manager may build generation parameters from a saved preset's
+ * source (e.g. makersuite) before applying the profile's actual Custom
+ * source/URL. Recover the explicitly opted-in Include Body before that
+ * conversion. Never inherit a different active preset or attach an untagged
+ * auxiliary task. Only the configured Subscriptions Gemini/unified endpoint
+ * is eligible, and only our exact marker is expanded.
+ */
+export function prepareGeminiSharedProfileRequest(data, options, settings, context) {
+    if (!isPlainObject(data) || data.chat_completion_source !== 'custom'
+        || typeof data.custom_url !== 'string' || !data.custom_url.trim()) return data;
+    const base = parseEndpointBase(settings?.endpointBase, { stripRoute: false });
+    const target = parseEndpointBase(data.custom_url, { stripRoute: false });
+    if (!base || !target) return data;
+    const allowed = [base, base + '/v1', base + '/gemini/v1'];
+    // Compare canonical URLs, not a prefix or a case-folded path.
+    if (!allowed.some(url => new URL(url).href === new URL(target).href)) return data;
+
+    let body = data.custom_include_body;
+    // Even an explicit empty/null override wins over a named preset.
+    if (body === undefined) {
+        const name = options?.presetName;
+        if (typeof name !== 'string' || !name.trim()) return data;
+        body = context?.getPresetManager?.('openai')?.getCompletionPresetByName?.(name)?.custom_include_body;
+    }
+    const marker = '{{' + GEMINI_SHARED_MACRO + '}}';
+    if (typeof body !== 'string' || !body.includes(marker)) return data;
+    const expanded = buildGeminiSharedMacro(settings, context);
+    return { ...data, custom_include_body: body.replaceAll(marker, () => expanded) };
+}
+
+/**
+ * Install on the live ST context's service, not a separately imported copy.
+ * Preserve receiver, optional arguments, return value, cancellation and the
+ * original provider error. Disposing our wrapper must not remove later hooks.
+ */
+export function installGeminiSharedProfileBridge(service, getSettings, getContext) {
+    const original = service?.processRequest;
+    if (typeof original !== 'function' || typeof getSettings !== 'function' || typeof getContext !== 'function') return null;
+    let disposed = false;
+    function wrapped(...args) {
+        if (!disposed && args[0]?.chat_completion_source === 'custom') {
+            try {
+                const settings = getSettings();
+                const next = prepareGeminiSharedProfileRequest(args[0], args[1], settings, getContext());
+                if (next !== args[0]) {
+                    args[0] = next;
+                    if (settings.gemini?.diagnostics === true) console.log(TAG + ' auxiliary Shared macro expanded');
+                }
+            } catch {
+                // Do not print preset content, prompt, identity or credentials.
+                console.warn(TAG + ' could not expand auxiliary Shared macro; forwarding original request');
+            }
+        }
+        return Reflect.apply(original, this, args);
+    }
+    service.processRequest = wrapped;
+    return () => {
+        if (disposed) return;
+        disposed = true;
+        if (service.processRequest === wrapped) service.processRequest = original;
     };
 }
 
@@ -1181,6 +1245,7 @@ function boot() {
     let sessionResetBusy = false;
     const sharedBlockedScopes = new Set();
     let disposeSharedMacro = null;
+    let disposeSharedProfileBridge = null;
 
     function currentGeminiContext() {
         const current = globalThis.SillyTavern.getContext();
@@ -1652,7 +1717,7 @@ function boot() {
             sharedControls.append(maxTurnsLabel, maxTurnsInput, makeHelp('2–200 completed calls per session (per lane with pooling); default 32, counting compatible chat and extension requests together. The session also rebuilds before estimated submitted content exceeds 720,000 bytes. This bounds accumulated history; it is not a measurement of native context or cache size.'));
             sharedControls.append(el('b', null, 'Join an auxiliary Connection Manager profile'));
             sharedControls.append(makeHelp(
-                'Use the same Subscriptions endpoint. With pooling enabled, different Gemini models and runtime settings get independent sessions; otherwise use the same model and effort. In the auxiliary profile’s saved Chat Completion ' +
+                'Use the same Subscriptions endpoint. With pooling enabled, different Gemini models and runtime settings get independent sessions; otherwise use the same model and effort. The compatibility bridge also supports a preset saved under another API source. In the auxiliary profile’s saved Chat Completion ' +
                 'preset, add this to Custom API → Include Body, save the preset, and select it in that profile. ' +
                 'The extension must include the preset when making requests (the Connection Manager default). ' +
                 'Keep the main chat’s preset unchanged. The macro reads the current saved chat and reset epoch on each call; ' +
@@ -1678,7 +1743,8 @@ function boot() {
                 }
             });
             sharedControls.append(profileBody, copyProfile);
-            if (!disposeSharedMacro) sharedControls.append(makeHelp('The shared profile macro could not be registered on this SillyTavern version. Update SillyTavern before using the auxiliary profile snippet. Main chat Shared mode is still available.'));
+            if (!disposeSharedProfileBridge) sharedControls.append(makeHelp('The Shared profile compatibility bridge is unavailable on this SillyTavern version. Check the auxiliary request actually includes expanded session settings; main chat Shared mode is still available.'));
+            if (!disposeSharedMacro && !disposeSharedProfileBridge) sharedControls.append(makeHelp('The Shared profile macro could not be registered. Update SillyTavern before using the auxiliary snippet.'));
             gemini.append(sharedControls);
             function updateSessionControls() {
                 const shared = settings.gemini.sessionMode === 'shared';
@@ -1743,6 +1809,8 @@ function boot() {
 
     try { disposeSharedMacro = registerGeminiSharedMacro(ctx, getSettings, currentGeminiContext); }
     catch (err) { console.error(`${TAG} Shared profile macro could not be registered`, err); }
+    try { disposeSharedProfileBridge = installGeminiSharedProfileBridge(ctx.ChatCompletionService, getSettings, currentGeminiContext); }
+    catch { console.warn(TAG + ' Shared profile bridge could not be installed'); }
 
     const drawer = addExtensionSettings(settings);
     eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
@@ -1763,6 +1831,7 @@ function boot() {
         for (const [type, handler] of sharedHistoryHandlers) {
             try { eventSource.removeListener?.(type, handler); } catch { /* ignore */ }
         }
+        try { disposeSharedProfileBridge?.(); } catch { /* ignore */ }
         try { disposeSharedMacro?.(); } catch { /* ignore */ }
         drawer.remove();
     };

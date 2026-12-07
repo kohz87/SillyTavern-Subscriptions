@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.3.0';
+export const UI_VERSION = '3.4.1';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -78,7 +78,7 @@ export const defaultSettings = {
     gemini: {
         backend: 'subscription', effort: 'auto', sessionMode: 'stateless',
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
-        sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS,
+        sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false,
     },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
@@ -214,6 +214,7 @@ export function normalizeSettings(s) {
     g.sessionTtlMinutes = sessionTtl(g.sessionTtlMinutes);
     g.sharedTtlMinutes = sharedTtl(g.sharedTtlMinutes);
     g.sharedMaxTurns = sharedMaxTurns(g.sharedMaxTurns);
+    g.sharedPool = asBool(g.sharedPool, false);
     g.diagnostics = asBool(g.diagnostics, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
@@ -360,7 +361,8 @@ export function geminiSessionScope(settings, context) {
     const epoch = rawEpoch === undefined ? '0' : sessionString(rawEpoch, 96);
     return identity && epoch ? {
         session_id: identity, workload: 'narrative', session_epoch: epoch,
-        ...(settings?.gemini?.sessionMode === 'shared' ? { session_mode: 'shared' } : {}),
+        ...(settings?.gemini?.sessionMode === 'shared' ? { session_mode: 'shared',
+            ...(settings.gemini.sharedPool === true ? { session_pool: true } : {}) } : {}),
     } : null;
 }
 
@@ -467,6 +469,7 @@ export function buildGeminiSessionOptions(settings, data = {}, context = {}, man
                 diagnostics: asBool(manual.diagnostics, base.diagnostics),
                 ...(manual.session_mode === 'shared' ? {
                     session_max_turns: sharedMaxTurns(manual.session_max_turns ?? g.sharedMaxTurns),
+                    ...((manual.session_pool === undefined ? g.sharedPool : manual.session_pool) === true ? { session_pool: true } : {}),
                     ...(manual.session_reset === true ? { session_reset: true } : {}),
                 } : {}),
             };
@@ -975,6 +978,18 @@ const sessionDate = (value) => {
 /** Metadata only. Missing cache telemetry must not be presented as a zero hit. */
 export function geminiSessionRows(session) {
     if (!isPlainObject(session)) return [];
+    if (session.sessionPool === true && Array.isArray(session.lanes)) {
+        const rows = [['Session mode', 'Shared Pool (Snapshot)'], ['Retained lanes', sessionCount(session.lanes.length)]];
+        for (const [index, lane] of session.lanes.entries()) {
+            if (!isPlainObject(lane) || lane.poolLane !== true) continue;
+            const prefix = `Lane ${index + 1}`;
+            rows.push([`${prefix} · Model`, sessionText(lane.model)], [`${prefix} · Effort`, sessionText(lane.effort)]);
+            // The server returns ordinary per-session metadata, not nested pools.
+            const { lanes, sessionPool, ...metadata } = lane;
+            for (const [label, value] of geminiSessionRows(metadata)) rows.push([`${prefix} · ${label}`, value]);
+        }
+        return rows;
+    }
     const rows = [
         ['Native conversation', sessionText(session.conversationId)],
         ['State', session.expired ? 'Expired (reset, or rebuild in Adaptive/Shared mode)' : sessionText(session.state ?? session.status)],
@@ -1255,7 +1270,7 @@ function boot() {
                 toast?.warning?.('The chat changed while its reset was being saved. Reopen the original chat and check the session before continuing.', 'Subscriptions');
                 return;
             }
-            toast?.success?.('The next supported request will start a new native conversation. Existing Antigravity history is retained by the CLI.', 'Subscriptions');
+            toast?.success?.('The next supported requests will start fresh native sessions for this chat. Existing Antigravity history is retained by the CLI.', 'Subscriptions');
             await refreshGeminiSession();
         } catch (err) {
             // Keep the new epoch in memory: reverting it could resume an old
@@ -1603,12 +1618,18 @@ function boot() {
 
             const sharedControls = el('div', 'st-subs-shared-controls');
             sharedControls.append(makeHelp(
-                'Shared sends the complete current request into one native conversation, even when assembled prompts change. ' +
-                'Requests in that scope run one at a time. Earlier prompts and auxiliary replies remain in native history; ' +
+                'Shared sends the complete current request into a retained native conversation, even when assembled prompts change. ' +
+                'Requests in that chat/epoch run one at a time, including pooled lanes. Earlier prompts and auxiliary replies remain in native history; ' +
                 'current snapshots cannot erase them. Explicit edits, deletions, swipes and regeneration start a fresh conversation. ' +
                 'A request must fit the CLI input limit (about 180,000 UTF-8 bytes); larger snapshots are rejected before generation. ' +
                 'Shared can reuse native cached history while resending the current prompt, so cache savings vary.',
             ));
+            sharedControls.append(makeCheckboxRow('Pool Shared sessions by resolved model/runtime', 'stSubsGeminiSharedPool', settings.gemini.sharedPool === true, (v) => {
+                settings.gemini.sharedPool = v;
+                saveSettingsDebounced();
+                void refreshGeminiSession();
+            }));
+            sharedControls.append(makeHelp('Opt-in: keep one independent Snapshot session per compatible runtime within this saved chat. Compatible chat and auxiliary tasks share a lane. Other models, efforts and runtime settings get separate lanes. The existing single-conversation Shared mode remains available. Switching strategies does not migrate old sessions; reset the chat to start fresh.'));
             const maxTurnsLabel = el('label', 'st-subs-label', 'Shared calls before rebuilding');
             maxTurnsLabel.htmlFor = 'stSubsGeminiSharedMaxTurns';
             const maxTurnsInput = document.createElement('input');
@@ -1628,10 +1649,10 @@ function boot() {
                 settings.gemini.sharedMaxTurns = value;
                 saveSettingsDebounced();
             });
-            sharedControls.append(maxTurnsLabel, maxTurnsInput, makeHelp('2–200 completed calls; default 32, counting chat and extension requests together. The session also rebuilds before estimated submitted content exceeds 720,000 bytes. This bounds accumulated history; it is not a measurement of native context or cache size.'));
+            sharedControls.append(maxTurnsLabel, maxTurnsInput, makeHelp('2–200 completed calls per session (per lane with pooling); default 32, counting compatible chat and extension requests together. The session also rebuilds before estimated submitted content exceeds 720,000 bytes. This bounds accumulated history; it is not a measurement of native context or cache size.'));
             sharedControls.append(el('b', null, 'Join an auxiliary Connection Manager profile'));
             sharedControls.append(makeHelp(
-                'Use the same Subscriptions endpoint and Gemini model as the main chat. In the auxiliary profile’s saved Chat Completion ' +
+                'Use the same Subscriptions endpoint. With pooling enabled, different Gemini models and runtime settings get independent sessions; otherwise use the same model and effort. In the auxiliary profile’s saved Chat Completion ' +
                 'preset, add this to Custom API → Include Body, save the preset, and select it in that profile. ' +
                 'The extension must include the preset when making requests (the Connection Manager default). ' +
                 'Keep the main chat’s preset unchanged. The macro reads the current saved chat and reset epoch on each call; ' +
@@ -1677,7 +1698,7 @@ function boot() {
             sessionHeader.append(el('b', null, 'Current chat session'));
             const sessionRefresh = makeButton('st-subs-session-button', 'Refresh', 'Refresh the current Gemini session');
             sessionRefresh.addEventListener('click', () => { void refreshGeminiSession(); });
-            const sessionReset = makeButton('st-subs-session-button', 'Reset session', 'Start a new native conversation for the current chat');
+            const sessionReset = makeButton('st-subs-session-button', 'Reset session', 'Reset all native session lanes for the current chat');
             sessionReset.id = 'st_subs_gemini_session_reset';
             sessionReset.setAttribute('aria-disabled', 'false');
             sessionReset.addEventListener('click', () => { void resetGeminiSession(); });

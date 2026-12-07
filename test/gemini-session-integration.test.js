@@ -289,7 +289,7 @@ function isolatedRegistry() {
 async function chat(messages, settings, options = {}) {
     const out = responseWriter(options);
     if (options.prefill) out.writer.setPrefill(options.prefill);
-    await runGeminiChat({ messages, model: 'gemini-3.1-pro-high', settings, writer: out.writer, signal: options.signal });
+    await runGeminiChat({ messages, model: options.model ?? 'gemini-3.1-pro-high', settings, writer: out.writer, signal: options.signal });
     return out;
 }
 
@@ -630,4 +630,41 @@ test('a queued request folds the same immutable snapshot that the session regist
     assert.equal(resumed.res.statusCode, 200);
     assert.equal(manager.inspect(identity).conversationId, savedId);
     assert.equal(runs().at(-1).args[runs().at(-1).args.indexOf('--conversation') + 1], savedId);
+});
+
+
+test('Shared Pool real CLI fixture alternates three resolved models and retains independent cache counters', async () => {
+    const manager = isolatedRegistry();
+    const identity = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0', sessionMode: 'shared', sessionPool: true };
+    const first = new Map(), turns = new Map();
+    const models = ['gemini-3.1-pro-high', 'gemini-3.8-flash-low', 'gemini-3.1-pro-high', 'gemini-3.7-flash-medium', 'gemini-3.8-flash-low', 'gemini-3.1-pro-high'];
+    for (const [i, model] of models.entries()) {
+        const turn = turns.get(model) ?? 0;
+        turns.set(model, turn + 1);
+        const input = [{ role: 'system', content: 'State ' + i }, { role: 'user', content: 'Task ' + i }];
+        configure({ turn, response: 'Result ' + i, omitStepUsage: true });
+        const out = await chat(input, settingsFor({ ...identity, workload: i % 2 ? 'extension' : 'narrative' },
+            { sessionMode: 'shared', sessionPool: true, sessionTtlMinutes: 30, sessionMaxTurns: 32 }), { model });
+        assert.equal(out.res.statusCode, 200);
+        const lane = manager.inspect(identity).lanes.find(l => l.model === model);
+        assert.equal(lane.turnCount, turn + 1);
+        assert.equal(lane.contextPolicy, 'request-snapshot');
+        assert.equal(lane.lastAction, turn ? 'resume' : 'new');
+        assert.deepEqual(lane.cumulativeUsage, SNAPSHOTS[turn]);
+        assert.equal(out.res.body.usage.prompt_tokens_details.cached_tokens, SNAPSHOTS[turn].cache_read_tokens - (SNAPSHOTS[turn - 1]?.cache_read_tokens ?? 0));
+        const run = runs().at(-1);
+        assert.equal(run.args[run.args.indexOf('--model') + 1], model);
+        assert.ok(run.prompt.includes('State ' + i));
+        assert.ok(run.prompt.includes('Task ' + i));
+        if (!turn) {
+            assert.ok(!run.args.includes('--conversation'));
+            first.set(model, lane);
+        } else {
+            assert.equal(lane.conversationId, first.get(model).conversationId);
+            assert.equal(run.args[run.args.indexOf('--conversation') + 1], first.get(model).conversationId);
+            assert.equal(lane.agentName, first.get(model).agentName);
+        }
+    }
+    assert.equal(manager.inspect(identity).lanes.length, 3);
+    assert.equal(new Set([...first.values()].map(l => l.conversationId)).size, 3);
 });

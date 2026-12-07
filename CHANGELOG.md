@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.4.1 (experimental): Shared Snapshot runtime pool
+
+- Rebuilt directly from 3.3.0; no 3.4.0 Incremental references, token-estimate budget, or registry.
+- Opt-in Shared Pool routes compatible requests by the existing resolved-runtime fingerprint within each saved chat/epoch. Alternating models no longer replace one another's local session mapping.
+- Independent native conversation, agent, usage counters, expiry, call limit and submitted-byte budget per lane. Chat-wide serialization and reset semantics are preserved.
+- Existing Shared mode remains the default strategy and the auxiliary profile macro is unchanged. Pool diagnostics expose per-lane model/effort and usage without prompt text.
+- See `docs/GEMINI_SHARED_POOL.md` for migration, testing, and limitations. Real provider cache retention is not guaranteed.
+
 ## 3.3.0 — experimental Shared Gemini sessions (preview)
 
 - Add an explicit Shared mode for chat and opted-in extension tasks to use one

@@ -222,3 +222,30 @@ test('ST-mounted session controls preserve host middleware and work with a remot
         assert.equal(manager.inspect(identity), null);
     }, app);
 });
+
+
+test('Shared Pool session HTTP inspection and reset are scoped to the chat and epoch', async () => {
+    await withApi(async ({ request, manager }) => {
+        const scope = { ...identity, sessionMode: 'shared', sessionPool: true };
+        for (const [model, cid] of [['carbon','pool-carbon'], ['argon','pool-argon']]) {
+            await manager.withSession({ identity: scope, mode: 'shared', fingerprint: model, runtimeModel: model, messages }, async l => {
+                l.commit({ conversationId: cid, agentHash: 'a'.repeat(64), responseText });
+            });
+        }
+        await establish(manager, { ...identity, sessionId: 'other-chat' }, 'other');
+        const body = { ...bodyFor(scope), session_pool: true };
+        const res = await request('/gemini/session', { body });
+        assert.equal(res.status, 200);
+        const pool = (await res.json()).session;
+        assert.equal(pool.sessionPool, true);
+        assert.equal(pool.lanes.length, 2);
+        assert.deepEqual(pool.lanes.map(l => l.model).sort(), ['argon','carbon']);
+        assert.deepEqual(await (await request('/gemini/session', { body: { ...body, session_epoch: 'other' } })).json(), { session: null });
+        for (const invalid of [{ ...body, session_pool: 'true' }, { ...body, session_mode: 'adaptive' }])
+            assert.equal((await request('/gemini/session', { body: invalid })).status, 400);
+        const reset = await request('/gemini/session/reset', { body });
+        assert.deepEqual(await reset.json(), { session: null });
+        assert.equal(manager.inspect(scope), null);
+        assert.equal(manager.inspect({ ...identity, sessionId: 'other-chat' }).conversationId, 'other');
+    });
+});

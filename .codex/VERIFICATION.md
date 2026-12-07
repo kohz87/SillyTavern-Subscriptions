@@ -1,0 +1,21 @@
+# Verification, 3.4.1
+
+Baseline commit fffa8329c457a12fab8b3dd87396156b9a497b08, baseline tree 57ebb57cfe3a078f11ef487e33cceaf7072a2414. Original code pulled from the authenticated GitHub connector. Direct clone failed (GitHub DNS unavailable); the local coding connector returned 429. No complete Node checkout, no live model requests.
+
+Executed against the exact staged GitHub tree bdc85e78c7320ce14bb6f1e356c08f5174278ded:
+
+- V8 parsed all ten modified/new JavaScript files after lowering ESM imports/exports to test-harness function scope. The unchanged agy.js module uses an export form not supported by this lowering; its existing agent template/constants were extracted for the fold fixture.
+- 13/13 focused checks executed in a V8 test harness with the staged production session manager, context synchronization, Shared framing, fold logic, browser helpers and request settings. The harness used in-memory filesystem/path primitives, deterministic distinct hash/UUID, UTF-8 Buffer, URL, and node:test/assert shims. This is a logic simulation, NOT an actual Node filesystem, cryptographic, Express, or AGY process test.
+- POOL-01 through POOL-10 passed: default-limit alternating models, runtime/chat/epoch separation, legacy compatibility, failure/discard/expiry/call/byte bounds, reset, queue ordering, capacity protection, corrupt metadata, bad flag/label rejection, deterministic 120-call trace.
+- POOL-UI-01 through POOL-UI-03 passed: opt-in main/macro/backend setting propagation, epoch rotation and non-Shared modes, per-lane display and unknown cache telemetry.
+
+The new normal Node test files and added mocked CLI/HTTP cases must be executed on a complete checkout. Prior 3.3.0 regression results are historical, not rerun. No formal-proof, live provider cache retention, latency or quota savings claims.
+
+Host gate:
+
+```bash
+npm install
+ST_ROOT="$HOME/SillyTavern" npm test
+```
+
+Focused gate: `node --test test/gemini-shared-pool.test.js test/ui-shared-pool.test.js test/gemini-session-integration.test.js test/gemini-session-http.test.js`. Run full suite on supported Node 18/24. After pass, enable pool, reset chat epoch and verify actual provider IDs, counters, failure and reset on A/B/A/C/B/A.

@@ -200,3 +200,44 @@ provider availability, tokenizer usage, model behavior, and caching are
 not established until the live result is returned. This does not resolve
 the subscription-only request limit. No live run has been executed by the
 author.
+
+
+## Phase 5: read-only context budget audit
+
+The auditor measures canonical message JSON, text bytes, the exact full
+Shared snapshot projection (including wrapper and formatting), and its
+remaining headroom below the unchanged 180,000-byte stdin guard. The
+projection uses the same production validation function and also checks the
+720,000-byte snapshot JSON limit. It is not an active native context
+measurement or a token count. No prompt is pruned or deduplicated.
+
+Positional buckets distinguish leading system messages, instructions inside
+history, instructions after the last assistant, assistant messages, and the
+last and other user messages. These buckets do not identify Story Suite
+components. Optional explicit caller descriptors supply component kinds;
+otherwise all components remain unclassified. Identical JSON message
+occurrences are counted, not treated as safe deletion candidates.
+
+Run locally, with either raw JSON request captures, the existing reconciliation
+capture wrapper, or a browser HAR with request bodies:
+
+```bash
+node --test test/context-budget.test.js
+node scripts/audit-context-budget.mjs /path/to/capture.har
+```
+
+The HAR reader uses only recognized chat POST request bodies. Gemini requests
+are recognized by an explicit provider or a Gemini model ID. YAML Include
+Body is not parsed; workload labels absent from explicit JSON are unknown.
+Response contents and credentials are not part of the report. Captures without
+usable requests or with unreadable chat requests exit nonzero and still
+report available counts. The report includes byte counts, fixed categories and
+the eight largest message indices (zero-based), never content, hashes, IDs,
+URLs or credentials. It does not determine exact token counts from bytes.
+
+On the development backend, existing session diagnostics also emit a
+"context budget" JSON log before Shared request validation, including rejected
+oversized requests. The audit is best effort and does not alter session or
+billing decisions. This integration remains untested until the new tests
+and a mock/native regression run are completed. No production installation,
+API key, model call or frontend update is necessary for offline auditing.

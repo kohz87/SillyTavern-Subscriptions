@@ -363,3 +363,6 @@
 @media (prefers-reduced-motion: reduce) {
     .st-subs-root .st-subs-quota-fill { transition: none; }
 }
+
+.st-subs-root .st-subs-quota-card { margin-top: 8px; }
+.st-subs-root .st-subs-account-panel { margin-bottom: 12px; }

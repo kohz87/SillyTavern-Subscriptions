@@ -616,9 +616,9 @@ test('ST-mounted health routes remain GET-only; session controls use scoped JSON
         post(path, ...handlers) { posts[path] = handlers; },
     };
     mountStRoutes(router);
-    assert.deepEqual(Object.keys(routes).sort(), ['/models', '/quota', '/status']);
+    assert.deepEqual(Object.keys(routes).sort(), ['/gemini/account', '/models', '/quota', '/status']);
     for (const h of Object.values(routes)) assert.equal(typeof h, 'function');
-    assert.deepEqual(Object.keys(posts).sort(), ['/gemini/session', '/gemini/session/reset']);
+    assert.deepEqual(Object.keys(posts).sort(), ['/gemini/context-budget', '/gemini/quota', '/gemini/session', '/gemini/session/reset']);
     for (const handlers of Object.values(posts)) {
         assert.equal(handlers.length, 2, 'scoped JSON parser then safe handler');
         assert.ok(handlers.every((h) => typeof h === 'function'));

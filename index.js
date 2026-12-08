@@ -750,6 +750,13 @@ export function providerReadiness(provider, c, backend) {
     // Subscription — and Claude Auto, which always starts on the subscription
     // (the key is only overflow when the usage window is exhausted).
     if (sub.ready === true) return result('ok', 'ready', b === 'auto' && api.ready === true ? 'API key armed for overflow only.' : undefined);
+    if (sub.ready === null && provider === 'gemini' && b === 'subscription') {
+        const at = c.subscriptionActivity?.lastSuccessfulAt;
+        if (Number.isSafeInteger(at) && at > 0 && at <= Date.now()
+            && Date.now() - at <= 30 * 60 * 1000) {
+            return result('ok', 'recent success', 'Last successful subscription generation: ' + sessionDate(at) + '. Historical evidence, not a current login check.');
+        }
+    }
     if (sub.ready === null) return result('unknown', provider === 'gemini' ? 'sign-in unchecked' : 'login unverified',sub.message ?? 'The login cannot be checked from here (e.g. it is in the macOS Keychain) — the first chat will tell.');
     return notReady();
 }
@@ -1010,6 +1017,58 @@ function geminiSection(c, backend) {
     sec.append(backendRows('gemini', c, backend));
     if (c.message) sec.append(row('Note', c.message, 'warn'));
     return sec;
+}
+
+/** Read cached server observations or explicitly refresh the supported quota
+ * command. Never use the standalone listener or a different origin. */
+export async function fetchGeminiAccount(refreshQuota = false, { sameOriginHeaders, fetchImpl = globalThis.fetch } = {}) {
+    const response = await fetchImpl(PLUGIN_ROUTE + (refreshQuota ? '/gemini/quota' : '/gemini/account'), {
+        ...(refreshQuota ? { method: 'POST', body: '{}', headers: { ...sameOriginHeaders, 'Content-Type': 'application/json' } } : { method: 'GET', headers: sameOriginHeaders }),
+        credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: timeoutSignal(refreshQuota ? 25000 : 3000),
+    });
+    if (!response.ok) throw new Error('Gemini account information unavailable.');
+    const account = await response.json();
+    if (!isPlainObject(account) || typeof account.available !== 'boolean') throw new Error('Invalid Gemini account information.');
+    return account;
+}
+
+export function renderGeminiAccount(box, account) {
+    box.replaceChildren();
+    if (account?.available !== true) {
+        box.textContent = 'Subscription account information unavailable. Check the CLI and Google sign-in routing.';
+        return;
+    }
+    const at = account.activity?.lastSuccessfulAt;
+    const validAt = Number.isSafeInteger(at) && at > 0 && at <= Date.now();
+    box.append(row('Last successful subscription turn', validAt ? sessionDate(at) : 'Not observed since server start', validAt ? 'ok' : undefined));
+    const quota = account.quota;
+    if (!quota) {
+        box.append(makeHelp('Refresh quota to retrieve actual remaining subscription limits from AGY.'));
+        return;
+    }
+    box.append(row('Quota last checked', sessionDate(quota.fetchedAt)));
+    if (quota.ok !== true || !Array.isArray(quota.groups)) {
+        box.append(el('div', 'st-subs-help', quota.message ?? 'Quota unavailable.'));
+        return;
+    }
+    if (!quota.groups.length) box.append(makeHelp('No quota groups reported by AGY.'));
+    for (const group of quota.groups) {
+        if (typeof group?.name !== 'string' || !Array.isArray(group.buckets)) continue;
+        const panel = el('div', 'st-subs-lane-card st-subs-quota-card');
+        panel.append(el('strong', 'st-subs-lane-model', group.name));
+        if (!group.buckets.length) panel.append(makeHelp('No limits reported for this group.'));
+        for (const bucket of group.buckets) {
+            const fraction = bucket?.remainingFraction;
+            const known = typeof fraction === 'number' && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1;
+            const title = typeof bucket?.name === 'string' ? bucket.name : 'Quota limit';
+            const tone = !known ? undefined : fraction <= 0.1 ? 'err' : fraction <= 0.2 ? 'warn' : 'ok';
+            panel.append(row(title, known ? (fraction * 100).toFixed(1) + '% remaining' : 'Unavailable', tone));
+            if (known) panel.append(budgetMeter(title + ' remaining', fraction, 1, tone));
+            panel.append(row('Resets', sessionDate(bucket?.resetAt)));
+        }
+        box.append(panel);
+    }
+    box.append(makeHelp('Provider-reported quota groups, not token usage or cache statistics. Snapshot only; refresh after account changes. AI credit balance is not included.'));
 }
 
 function renderStatus(box, status, quota, settings, expanded = expandedDetails(box)) {
@@ -1701,6 +1760,8 @@ function boot() {
     let sessionGen = 0;
     let sessionInspected = false;
     let sessionResetBusy = false;
+    let accountBusy = false;
+    let accountInspected = false;
     let budgetGen = 0;
     let lastBudgetPreview = null;
     const sharedBlockedScopes = new Set();
@@ -1930,8 +1991,36 @@ function boot() {
         }
     }
 
+    async function refreshGeminiAccount({ quota = false } = {}) {
+        const box = document.getElementById('st_subs_gemini_account');
+        const button = document.getElementById('st_subs_gemini_quota_refresh');
+        if (!box || disposed || accountBusy || getSettings().gemini.backend !== 'subscription') return;
+        accountInspected = true;
+        accountBusy = true;
+        button?.setAttribute('aria-disabled', 'true');
+        box.setAttribute('aria-busy', 'true');
+        if (quota) box.textContent = 'Checking subscription quota…';
+        try {
+            const account = await fetchGeminiAccount(quota, { sameOriginHeaders: globalThis.SillyTavern.getContext().getRequestHeaders?.() });
+            if (disposed || getSettings().gemini.backend !== 'subscription') return;
+            renderGeminiAccount(box, account);
+            const provider = lastStatus?.providers?.gemini;
+            if (provider && subscriptionInfo('gemini', provider).ready === null) {
+                provider.subscriptionActivity = account.available ? account.activity : { lastSuccessfulAt: null };
+                rerender();
+            }
+        } catch {
+            if (!disposed && getSettings().gemini.backend === 'subscription') box.textContent = 'Account details unavailable. Update the server plugin or try refreshing.';
+        } finally {
+            accountBusy = false;
+            button?.setAttribute('aria-disabled', 'false');
+            box.removeAttribute('aria-busy');
+        }
+    }
+
     function onGenerationEnded() {
         if (sessionInspected && getSettings().gemini.sessionMode !== 'stateless') void refreshGeminiSession();
+        if (accountInspected) void refreshGeminiAccount();
     }
 
     function renderBadges(settings) {
@@ -2176,13 +2265,26 @@ function boot() {
         // ── Gemini ──
         const gemini = makeDrawer(content, 'Gemini — Google Antigravity', 'gemini');
         {
+            const accountPanel = el('div', 'st-subs-account-panel');
+            const accountHeader = el('div', 'st-subs-session-controls');
+            accountHeader.append(el('h4', 'st-subs-dashboard-heading', 'Subscription & quota'));
+            const quotaRefresh = makeButton('st-subs-session-button', 'Refresh quota', 'Refresh Antigravity subscription quota');
+            quotaRefresh.id = 'st_subs_gemini_quota_refresh';
+            quotaRefresh.setAttribute('aria-disabled', 'false');
+            quotaRefresh.addEventListener('click', () => { void refreshGeminiAccount({ quota: true }); });
+            accountHeader.append(quotaRefresh);
+            const accountBox = el('div', 'st-subs-session-box', 'Open Gemini to inspect the last successful turn. Refresh quota to check current limits.');
+            accountBox.id = 'st_subs_gemini_account';
+            accountBox.setAttribute('aria-live', 'polite');
+            accountPanel.append(accountHeader, accountBox);
+            gemini.append(accountPanel);
             const config = disclosure('Gemini configuration');
             const configTitle = config.firstElementChild;
             const limits = disclosure('Session limits');
             const profile = disclosure('Auxiliary Connection Manager setup');
             const monitoring = disclosure('Monitoring options');
             const guidance = disclosure('How these settings work');
-            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); invalidateBudgetPreview(); updateSessionControls(); onBackendChange(); if (sessionInspected) void refreshGeminiSession(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
+            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); invalidateBudgetPreview(); updateSessionControls(); onBackendChange(); if (sessionInspected) void refreshGeminiSession(); if (settings.gemini.backend === 'subscription') void refreshGeminiAccount(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
             config.append(l, s, makeHelp('Subscription uses the Google sign-in. Auto may use a configured paid relay/key; API is pay per token.'));
             guidance.append(makeHelp(
                 'Subscription runs agy on your Google sign-in. If agy\'s own settings.json routes it to a Gemini API key or a ' +
@@ -2341,6 +2443,7 @@ function boot() {
                 profile.hidden = !shared;
                 limits.hidden = settings.gemini.sessionMode === 'stateless' || settings.gemini.backend === 'api';
                 canonicalControls.hidden = settings.gemini.backend !== 'api';
+                accountPanel.hidden = settings.gemini.backend !== 'subscription';
                 exactGroup.hidden = !settings.gemini.sharedPool
                     || (settings.gemini.backend === 'subscription' && settings.gemini.partitionedSnapshot === true);
                 partitionGroup.hidden = !settings.gemini.sharedPool || settings.gemini.exactNarrative === true
@@ -2397,7 +2500,7 @@ function boot() {
             const sessionHelp = disclosure('About session telemetry');
             sessionHelp.append(makeHelp('Only session metadata is shown here. Missing usage is marked Unavailable; zero cache reads means a reported zero. CLI totals and last-request usage can use different accounting scopes. Use the native conversation ID to find its history in Antigravity or agy-lens.'));
             gemini.append(sessionHeader, sessionBox, sessionHelp, config);
-            gemini.previousElementSibling?.addEventListener('click', () => { if (!sessionInspected) void refreshGeminiSession(); });
+            gemini.previousElementSibling?.addEventListener('click', () => { if (!sessionInspected) void refreshGeminiSession(); void refreshGeminiAccount(); });
         }
 
         // ── Status & quota ──

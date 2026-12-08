@@ -40,9 +40,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 
-import { startStandaloneListener, stopStandaloneListener, handleStatus, handleQuota, handleModels, handleGeminiSession } from './lib/listener.js';
+import { startStandaloneListener, stopStandaloneListener, handleStatus, handleQuota, handleModels } from './lib/listener.js';
 import { stopAppServer } from './lib/codex/app-server.js';
-import { handleGeminiContextPreview, CONTEXT_PREVIEW_MAX_BYTES } from './lib/gemini/context-preview.js';
 import { handleGeminiAccount, handleGeminiQuota } from './lib/gemini/account.js';
 import { sdkUpdateNeeded } from './lib/claude/sdk-loader.js';
 import { envInt, envString, envFlag } from './lib/common/platform.js';
@@ -288,8 +287,8 @@ export function safeRoute(fn) {
  * SillyTavern-mounted routes (GET is CSRF-exempt): same-origin health, quota
  * and model list for the UI extension — a direct browser fetch to
  * 127.0.0.1:8901 resolves to the CLIENT device and fails whenever SillyTavern
- * is browsed from a phone or another PC. Session controls use JSON POST and
- * SillyTavern's normal CSRF middleware; no GET changes session state.
+ * is browsed from a phone or another PC. The quota refresh uses JSON POST and
+ * SillyTavern's normal CSRF middleware; no GET changes state.
  */
 export function mountStRoutes(router) {
     router.get('/status', safeRoute(handleStatus));
@@ -297,9 +296,6 @@ export function mountStRoutes(router) {
     router.get('/models', safeRoute((req, res) => handleModels(req, res, null)));
     router.get('/gemini/account', safeRoute(handleGeminiAccount));
     router.post('/gemini/quota', express.json({ limit: '1kb' }), safeRoute(handleGeminiQuota));
-    router.post('/gemini/context-budget', express.json({ limit: CONTEXT_PREVIEW_MAX_BYTES }), safeRoute(handleGeminiContextPreview));
-    router.post('/gemini/session', express.json({ limit: '16kb' }), safeRoute(handleGeminiSession));
-    router.post('/gemini/session/reset', express.json({ limit: '16kb' }), safeRoute((req, res) => handleGeminiSession(req, res, { reset: true })));
 }
 
 export async function init(router) {

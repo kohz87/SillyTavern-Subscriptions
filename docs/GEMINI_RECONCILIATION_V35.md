@@ -241,3 +241,55 @@ oversized requests. The audit is best effort and does not alter session or
 billing decisions. This integration remains untested until the new tests
 and a mock/native regression run are completed. No production installation,
 API key, model call or frontend update is necessary for offline auditing.
+
+
+## Phase 6: quota-free memory budget monitoring
+
+Every audit now includes a byte-based severity (normal, warning at 144,000,
+high at 162,000, critical at 171,000, blocked above 180,000 or on a failed
+Shared preflight). Exact equality at 180,000 bytes is critical, not blocked
+if the real preflight accepts. Existing enabled Shared diagnostics receive
+these fields in their context budget log; there is no new browser warning,
+pruning, model call or change to transport/session policy.
+
+Run using an existing capture, without generating more messages:
+```bash
+node --test test/context-budget.test.js test/context-budget-monitor.test.js
+node scripts/audit-context-budget.mjs --growth-bytes 4000 10.1.1.158.har
+```
+The 4,000 bytes are an explicit hypothetical NET addition per summary, after
+hiding, formatting and other changes; ten messages per summary is the default.
+This scenario is not an estimate of the real MemoryBook entry length or a
+prediction of when the campaign will hit its limit. Change it using
+--growth-bytes and --messages-per-summary. Zero growth reports null for
+unreached thresholds.
+
+If a current or archived MemoryBook world-info JSON export is available:
+```bash
+node scripts/audit-context-budget.mjs --memorybook /path/to/export.json 10.1.1.158.har
+```
+Only the common entries-object/array format containing content strings and
+optional boolean disable is supported. The user identifies the book; no
+filename or activation logic is guessed. The report measures stored enabled
+and disabled entry bytes, and exact text matches against each captured
+request. Enabled does not mean injected. A current consolidated export may
+not match an older HAR. Absence of a match does not prove omission.
+No quota or new pre-consolidation capture is required.
+
+Optional --components /path/to/components.json accepts a local object:
+```json
+{"components":[{"source":"narrator","text":"exact local source text"}]}
+```
+Allowed sources: narrator, memorybook, world_state, npc_state, story_suite,
+lorebook, other. Up to 2,048 candidates in total. Only unique exact text
+occurrences of at least 32 UTF-8 bytes are counted; overlapping candidates,
+duplicate source texts and repeated matches are ambiguous. Unmatched text
+remains unattributed. The output contains aggregate counters, not the
+source text, hashes or IDs. This is an offline attribution aid, NOT a hook
+at the SillyTavern assembly layer and not proof of runtime ownership.
+Source exports remain private on the host.
+
+The synthetic regression recreates accumulated summary growth with bounded
+recent history and a shorter consolidated memory. It validates budget
+arithmetic only, not semantic equivalence of summaries. The single-message
+guard is unchanged; no native incremental transport is implemented.

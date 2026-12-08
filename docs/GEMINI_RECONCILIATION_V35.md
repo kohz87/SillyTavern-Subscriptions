@@ -375,3 +375,45 @@ node --test test/exact-narrative.test.js test/ui-shared-pool.test.js \
   test/ui-context-budget.test.js test/ui.test.js
 ```
 No real model calls are made. Run full regressions before deployment.
+
+
+## Phase 9: MemoryBooks context-pressure handoff (3.5.2)
+
+MemoryBooks 9.5.0, upstream commit 31c10e7, already has message/token
+summary triggers, tier minimums, native consolidation and receipt recovery.
+Do not fork those mechanisms. Opt-in "Check MemoryBooks consolidation under
+context pressure" alongside the existing preview. At warning (144 KB) or
+above, or a blocked preflight, read the current single-character automatic
+chat-bound world_info book using ST's same-origin read-only endpoint.
+Never guess a book, read global books, or resolve group/manual/narrator-cast
+topologies. No background polling; one bounded read per pressured preview,
+not awaited by generation. Scope changes discard results. No prompt or
+book text is persisted, logged or forwarded to a provider by this check.
+
+Count enabled stmemorybooks entries by their upstream source-tier
+eligibility and saved minimum. Count literal matching text only when it is
+at least 32 UTF-8 bytes, occurs once in the plain-text request in a system
+or developer message, and has no overlapping match from another enabled
+entry in that book. Repeated occurrences can contest another match.
+Matches are not proof of activation or source ownership; macro/regex
+transforms and other lorebooks can invalidate the inference. Bounded
+inventory (2048 entries, 1 MiB enabled text), bounded request text and
+4096 occurrence limit. Multimodal/oversized matches are unavailable,
+never treated as zero. The result is aggregate counts/bytes only.
+
+Suggest the ready tier with most matching source bytes, never claim
+that those bytes will be saved. A user-clicked Review in Memory Books
+opens its existing main popup (verified menu id); user selects
+Consolidate Memories, reviews sources and replacement, and explicitly
+approves disabling successfully consolidated originals. No automatic
+summary, hide, disable, save, generation, or routing change. The check
+cannot guarantee that a chosen consolidation will shrink the request or
+bring it under the guard. A fresh normal narrative preview is necessary
+to measure the result. Static prompt semantics and the 180 KB guard
+remain unchanged.
+
+Offline regression:
+```bash
+node --test test/ui-memory-pressure.test.js test/ui-context-budget.test.js \
+  test/ui.test.js test/ui-shared-pool.test.js test/exact-narrative.test.js
+```

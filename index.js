@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.5.1';
+export const UI_VERSION = '3.5.2';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -76,7 +76,7 @@ export const defaultSettings = {
     claude: { backend: 'subscription', effort: 'auto', thinking: 'adaptive', identityMode: false, useResume: true, fastMode: false },
     codex: { backend: 'subscription', effort: 'auto', serviceTier: 'standard', reasoningSummary: 'auto', verbosity: 'default' },
     gemini: {
-        backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false, contextMonitor: false,
+        backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false, contextMonitor: false, memoryPressure: false,
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
         sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false, exactNarrative: false,
     },
@@ -219,6 +219,7 @@ export function normalizeSettings(s) {
     g.diagnostics = asBool(g.diagnostics, false);
     g.canonicalContext = asBool(g.canonicalContext, false);
     g.contextMonitor = asBool(g.contextMonitor, false);
+    g.memoryPressure = asBool(g.memoryPressure, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
     s.notices = Array.isArray(s.notices) ? [...new Set(s.notices.filter((n) => NOTICE_IDS.includes(n)))] : [];
@@ -1209,6 +1210,183 @@ function renderGeminiBudgetPreview(box,budget,trend) {
     for(const [label,value] of geminiBudgetRows(budget,trend?.deltaBytes))box.append(row(label,value));
 }
 
+// MemoryBooks 9.5.0 (31c10e7) interoperability. Only inspect the
+// explicitly chat-bound book in supported automatic single-character mode.
+// No import from MemoryBooks, no metadata writes, no commands or model calls.
+// Inventory counts follow its source-tier eligibility, not WI activation.
+const MEMORY_TIERS = ['Memory','Arc','Chapter','Book','Legend','Series','Epic'];
+const MEMORY_PRESSURE_MAX_ENTRIES=2048;
+const MEMORY_PRESSURE_MAX_TEXT_BYTES=1024*1024;
+const MEMORY_PRESSURE_MAX_OCCURRENCES=4096;
+const MEMORY_PRESSURE_MAX_MESSAGES=4096;
+const memoryBytes = text => new TextEncoder().encode(text).length;
+
+export function memoryBooksPressureBinding(settings,context,budget) {
+    const measured=geminiBudgetMeasurement(budget);
+    const m=context?.extensionSettings?.STMemoryBooks?.moduleSettings;
+    const meta=context?.chatMetadata;
+    if(!measured||measured.severity==='normal'||settings?.gemini?.memoryPressure!==true
+        ||!geminiBudgetScopeKey(settings,context)||!isPlainObject(m)||m.manualModeEnabled
+        ||(context.groupId!==null&&context.groupId!==undefined&&context.groupId!=='')
+        ||meta?.STMemoryBooks?.narratorMode?.enabled===true)return null;
+    const name=meta?.world_info;
+    if(typeof name!=='string'||!name.trim()||name.length>512)return null;
+    return {name,moduleSettings:m};
+}
+
+export async function readPressureMemoryBook(name,{sameOriginHeaders,fetchImpl=globalThis.fetch}={}) {
+    if(typeof name!=='string'||!name.trim()||name.length>512)throw new Error('Invalid Memory Book binding.');
+    // ST's loadWorldInfo can return a cached book. Read via its same-origin
+    // read-only endpoint instead, so a just-consolidated book is not stale.
+    const response=await fetchImpl('/api/worldinfo/get',{
+        method:'POST',body:JSON.stringify({name}),
+        headers:{...sameOriginHeaders,'Content-Type':'application/json'},
+        credentials:'same-origin',cache:'no-store',redirect:'error',signal:timeoutSignal(2000),
+    });
+    if(!response.ok)throw new Error('Memory Book unavailable.');
+    return response.json();
+}
+
+function memoryTier(entry) {
+    if(entry.stmbSummary===true){
+        const raw=Number(entry.stmbSummaryTier);
+        const tier=Number.isFinite(raw)?Math.trunc(raw):0;
+        return tier>0?tier:1;
+    }
+    return entry.stmbArc===true||String(entry.type||'').toLowerCase()==='arc'?1:0;
+}
+
+function memoryTierMinimum(settings,target) {
+    const value=settings?.summaryTierMinimums?.[target];
+    if(value===undefined)return 5;
+    const n=Number(value);
+    return Number.isFinite(n)?Math.max(1,Math.trunc(n)):5;
+}
+
+// Literal matches are evidence of overlap, NOT attribution. A source may
+// appear in another book, quoted in history, macro-expanded or transformed.
+// Count a unique occurrence only in instruction messages and exclude every
+// overlap group, including intervals belonging to repeated sources.
+// Bound both input work and occurrence count. Never return text or IDs.
+export function memoryPressureMessageSnapshot(messages) {
+    if(!Array.isArray(messages)||messages.length>MEMORY_PRESSURE_MAX_MESSAGES
+        ||messages.some(m=>typeof m?.content!=='string'))return null;
+    let bytes=0;
+    for(const m of messages){
+        bytes+=memoryBytes(m.content);
+        if(bytes>MEMORY_PRESSURE_MAX_TEXT_BYTES)return null;
+    }
+    return messages.map(m=>({role:m.role,content:m.content}));
+}
+
+function pressureMatches(messages,rows) {
+    if(!Array.isArray(messages)||messages.length>MEMORY_PRESSURE_MAX_MESSAGES
+        ||messages.some(m=>typeof m?.content!=='string'))return null;
+    let textBytes=0;
+    for(const m of messages) {
+        textBytes+=memoryBytes(m.content);
+        if(textBytes>MEMORY_PRESSURE_MAX_TEXT_BYTES)return null;
+    }
+    const intervals=[];
+    const counts=new Array(rows.length).fill(0);
+    for(let source=0;source<rows.length;source++){
+        const {text,bytes}=rows[source];
+        if(bytes<32||!text.trim()||/[\uD800-\uDFFF]/u.test(text))continue;
+        for(let index=0;index<messages.length;index++){
+            const content=messages[index].content;
+            for(let from=0;;){
+                const start=content.indexOf(text,from);
+                if(start<0)break;
+                counts[source]++;
+                intervals.push({index,start,end:start+text.length,source,ambiguous:false});
+                if(intervals.length>MEMORY_PRESSURE_MAX_OCCURRENCES)return null;
+                from=start+1;
+            }
+        }
+    }
+    intervals.sort((a,b)=>a.index-b.index||a.start-b.start||a.end-b.end);
+    for(let first=0;first<intervals.length;){
+        let end=intervals[first].end, next=first+1;
+        while(next<intervals.length&&intervals[next].index===intervals[first].index&&intervals[next].start<end){
+            end=Math.max(end,intervals[next].end);next++;
+        }
+        if(next-first>1)for(let i=first;i<next;i++)intervals[i].ambiguous=true;
+        first=next;
+    }
+    return new Set(intervals.filter(row=>!row.ambiguous&&counts[row.source]===1
+        &&['system','developer'].includes(messages[row.index].role)).map(row=>row.source));
+}
+
+export function memoryBooksPressurePlan(budget,doc,moduleSettings,messages) {
+    const measured=geminiBudgetMeasurement(budget);
+    if(!measured||measured.severity==='normal')return null;
+    const source=doc?.entries;
+    if(!source||typeof source!=='object')return null;
+    const entries=Array.isArray(source)?source:Object.values(source);
+    if(entries.length>MEMORY_PRESSURE_MAX_ENTRIES)return null;
+    const rows=[];
+    let allBytes=0, taggedEntries=0;
+    const tiers=MEMORY_TIERS.slice(1).map((label,i)=>({target:i+1,label,source:MEMORY_TIERS[i],
+        minimum:memoryTierMinimum(moduleSettings,i+1),eligible:0,eligibleBytes:0,matched:0,matchedBytes:0}));
+    for(const entry of entries){
+        if(!isPlainObject(entry)||typeof entry.content!=='string'
+            ||(entry.disable!==undefined&&typeof entry.disable!=='boolean'))return null;
+        if(entry.stmemorybooks===true)taggedEntries++;
+        if(entry.disable)continue;
+        const bytes=memoryBytes(entry.content);
+        allBytes+=bytes;
+        if(allBytes>MEMORY_PRESSURE_MAX_TEXT_BYTES)return null;
+        const tier=entry.stmemorybooks===true?tiers[memoryTier(entry)]:null;
+        if(tier){tier.eligible++;tier.eligibleBytes+=bytes;}
+        // Non-memory entries also contest a literal match in the same book.
+        rows.push({text:entry.content,bytes,tier});
+    }
+    if(!taggedEntries)return null;
+    const matches=pressureMatches(messages,rows);
+    if(matches)for(const index of matches){
+        const {tier,bytes}=rows[index];
+        if(tier){tier.matched++;tier.matchedBytes+=bytes;}
+    }
+    const reported=tiers.filter(t=>t.eligible>0).map(t=>({...t,ready:t.eligible>=t.minimum,
+        matched:matches===null?null:t.matched,matchedBytes:matches===null?null:t.matchedBytes}));
+    // Suggest a tier only if the native minimum is satisfied AND literal
+    // text overlap with this request is supported. No assumed savings.
+    const recommended=reported.filter(t=>t.ready&&t.matchedBytes>0)
+        .sort((a,b)=>b.matchedBytes-a.matchedBytes||a.target-b.target)[0]?.target??null;
+    return {tiers:reported,matchingAvailable:matches!==null,recommended,
+        bytesToBelowWarning:Math.max(0,measured.bytes-Math.ceil(measured.limit*0.8)+1),
+        bytesOverGuard:Math.max(0,measured.bytes-measured.limit),
+        blockedByOtherGuard:measured.severity==='blocked'&&measured.bytes<=measured.limit};
+}
+
+function renderMemoryBooksPressure(box,plan,onReview) {
+    box.replaceChildren();
+    if(!plan){
+        box.textContent='No supported MemoryBooks inventory found for this preview.';
+        return;
+    }
+    const kb=n=>(n/1000).toFixed(2)+' KB';
+    box.append(el('b',null,'MemoryBooks consolidation readiness'));
+    box.append(row('Reduction to below 80% input threshold',kb(plan.bytesToBelowWarning)));
+    if(plan.bytesOverGuard>0)box.append(row('Over the input guard',kb(plan.bytesOverGuard),'err'));
+    if(plan.blockedByOtherGuard)box.append(makeHelp('Another backend preflight constraint blocked this request. The stdin byte reduction alone may not resolve it.'));
+    for(const tier of plan.tiers){
+        box.append(row(tier.source+' → '+tier.label,tier.eligible+' eligible / '+tier.minimum+' minimum',tier.ready?'ok':null));
+        box.append(row('Enabled source text',kb(tier.eligibleBytes)));
+        box.append(row('Unique exact instruction-text matches',tier.matched===null?'Unavailable':tier.matched+' · '+kb(tier.matchedBytes)));
+    }
+    const choice=plan.tiers.find(t=>t.target===plan.recommended);
+    box.append(makeHelp(choice
+        ? 'Review '+choice.source+' → '+choice.label+' consolidation. The matching source text is not a guaranteed byte saving; review the replacement and disable only the successfully consolidated originals in Memory Books.'
+        : 'No ready tier has supported exact instruction-text overlap. Do not consolidate blindly to solve this preview. Review other context sources or inspect memories manually.'));
+    box.append(makeHelp('Read-only inventory and literal overlap at preview time, not an activation report. Actual context, source selection and savings can differ. Consolidation uses inference and requires your approval.'));
+    if(plan.tiers.some(t=>t.ready)){
+        const button=makeButton('st-subs-session-button','Review in Memory Books','Open the native Memory Books menu; choose Consolidate Memories');
+        button.addEventListener('click',onReview);
+        box.append(button);
+    }
+}
+
 // ── Settings UI helpers ──
 
 function makeSelectRow(labelText, id, values, current, onChange, labels = {}) {
@@ -1388,8 +1566,13 @@ function boot() {
         const box=document.getElementById('st_subs_gemini_context_budget');
         if(!box)return;
         const gen=++budgetGen;
+        const scopeKey=request.scopeKey;
+        // Copy the exact browser text at the time the preview body is
+        // serialized, before another ready-event handler can change it.
+        let memoryMessages=settings.gemini.memoryPressure===true
+            ? memoryPressureMessageSnapshot(request.body.messages):null;
         const stillCurrent=()=>!disposed&&gen===budgetGen
-            &&geminiBudgetScopeKey(getSettings(),currentGeminiContext())===request.scopeKey;
+            &&geminiBudgetScopeKey(getSettings(),currentGeminiContext())===scopeKey;
         box.textContent='Measuring assembled narrative input…';
         box.setAttribute('aria-busy','true');
         try {
@@ -1398,6 +1581,39 @@ function boot() {
             const trend=geminiBudgetTrend(lastBudgetPreview,budget,request.key);
             renderGeminiBudgetPreview(box,budget,trend);
             lastBudgetPreview=trend;
+            // Do not await the optional book read in the generation path.
+            // The current prompt is used only for this ephemeral match.
+            if(settings.gemini.memoryPressure===true&&trend.severity!=='normal'){
+                const pressureBox=el('div','st-subs-session-box','Checking MemoryBooks consolidation readiness…');
+                box.append(pressureBox);
+                const binding=memoryBooksPressureBinding(settings,current,budget);
+                if(!binding)pressureBox.textContent='MemoryBooks pressure check unavailable: only automatic single-character chat-bound books are supported.';
+                else{
+                    const valid=()=>stillCurrent()&&document.getElementById('st_subs_gemini_context_budget')===box
+                        &&memoryBooksPressureBinding(getSettings(),currentGeminiContext(),budget)?.name===binding.name;
+                    void (async()=>{
+                        try{
+                            const book=await readPressureMemoryBook(binding.name,{sameOriginHeaders:current.getRequestHeaders?.()});
+                            if(!valid())return;
+                            const fresh=memoryBooksPressureBinding(getSettings(),currentGeminiContext(),budget);
+                            const plan=memoryBooksPressurePlan(budget,book,fresh.moduleSettings,memoryMessages);
+                            if(!valid())return;
+                            renderMemoryBooksPressure(pressureBox,plan,()=>{
+                                if(!valid())return;
+                                // Verified native menu handler in MemoryBooks 9.5.0.
+                                // User click opens settings only, not a consolidation job.
+                                const menu=document.getElementById('stmb-menu-item');
+                                if(menu)menu.click();
+                                else toast?.info?.('Open Memory Books, then Consolidate Memories.','Subscriptions');
+                            });
+                        }catch{
+                            if(valid())pressureBox.textContent='MemoryBooks inventory unavailable. Review consolidation in Memory Books manually.';
+                        }finally{
+                            memoryMessages=null;
+                        }
+                    })();
+                }
+            }
             if(trend.severityChanged&&trend.severity!=='normal'){
                 const m=geminiBudgetMeasurement(budget);
                 toast?.warning?.('Shared context preview: '+m.percent.toFixed(1)+'% of the input guard. '
@@ -1946,6 +2162,12 @@ function boot() {
                 saveSettingsDebounced();
             }));
             gemini.append(makeHelp('Opt-in, zero model calls. Before a normal Shared narrative request, measure its assembled browser messages on this SillyTavern server using the same folding rules as the backend. Adds one same-origin POST (up to a two-second timeout); no standalone fallback, saved prompt, or generation changes. The final backend request may differ. Warnings do not block generation.'));
+            gemini.append(makeCheckboxRow('Check MemoryBooks consolidation under context pressure', 'stSubsGeminiMemoryPressure', settings.gemini.memoryPressure, (v) => {
+                settings.gemini.memoryPressure=v;
+                invalidateBudgetPreview('Awaiting the next supported narrative request.');
+                saveSettingsDebounced();
+            }));
+            gemini.append(makeHelp('Requires the context preview. At 80% or above (or blocked), inspect the automatic single-character chat-bound Memory Book via the same-origin read-only world-info endpoint. No extra model call, prompt mutation, automatic consolidation, or memory write. Group, manual and narrator-cast books are not inferred.'));
             const budgetBox=el('div','st-subs-session-box',settings.gemini.contextMonitor?'Awaiting the next supported narrative request.':'Context preview is off.');
             budgetBox.id='st_subs_gemini_context_budget';
             budgetBox.setAttribute('aria-live','polite');

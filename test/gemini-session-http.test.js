@@ -273,7 +273,15 @@ test('same-origin Shared preview measures the exact supplied text projection wit
         const oversized=await request(path,{headers,body:{messages:[{role:'user',content:'x'.repeat(200000)}]}});
         assert.equal(oversized.status,200);
         assert.equal((await oversized.json()).budget.sharedProjection.budgetStatus.severity,'blocked');
-        for(const body of [{messages:[]},{messages:[{content:'secret'}]},{messages,api_key:'secret'}]){
+        const partitioned=await request(path,{headers,body:{messages:[{role:'system',content:'private rules '+ 'x'.repeat(60000)},
+            {role:'user',content:'private input '+ 'y'.repeat(125000)}],partitionedSnapshot:true}});
+        assert.equal(partitioned.status,200);
+        const p=(await partitioned.json()).budget;
+        assert.equal(p.sharedProjection.preflight,'stdin_limit');
+        assert.equal(p.partitionedProjection.preflight,'accepted');
+        assert.ok(p.partitionedProjection.unpartitionedBytes<180000);
+        assert.ok(!JSON.stringify(p).includes('private rules'));
+        for(const body of [{messages:[]},{messages:[{content:'secret'}]},{messages,api_key:'secret'},{messages,partitionedSnapshot:'true'}]){
             const bad=await request(path,{headers,body});
             assert.equal(bad.status,400);
             assert.ok(!(await bad.text()).includes('secret'));

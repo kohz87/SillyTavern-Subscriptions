@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.5.2';
+export const UI_VERSION = '3.6.0';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -78,7 +78,7 @@ export const defaultSettings = {
     gemini: {
         backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false, contextMonitor: false, memoryPressure: false,
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
-        sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false, exactNarrative: false,
+        sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false, exactNarrative: false, partitionedSnapshot: false,
     },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
@@ -216,6 +216,7 @@ export function normalizeSettings(s) {
     g.sharedMaxTurns = sharedMaxTurns(g.sharedMaxTurns);
     g.sharedPool = asBool(g.sharedPool, false);
     g.exactNarrative = asBool(g.exactNarrative, false);
+    g.partitionedSnapshot = !g.exactNarrative && asBool(g.partitionedSnapshot, false);
     g.diagnostics = asBool(g.diagnostics, false);
     g.canonicalContext = asBool(g.canonicalContext, false);
     g.contextMonitor = asBool(g.contextMonitor, false);
@@ -557,6 +558,8 @@ export function buildGeminiSessionOptions(settings, data = {}, context = {}, man
         ...(mode === 'shared' ? {
             session_max_turns: sharedMaxTurns(g.sharedMaxTurns),
             ...(g.sharedPool === true && g.exactNarrative === true ? { exact_narrative: true } : {}),
+            ...(g.sharedPool === true && g.exactNarrative !== true && g.partitionedSnapshot === true
+                && g.backend === 'subscription' ? { partitioned_snapshot: true } : {}),
             ...(['swipe', 'regenerate'].includes(data.type) ? { session_reset: true } : {}),
         } : {}),
     };
@@ -1051,7 +1054,9 @@ export function geminiSessionRows(session) {
     if (!isPlainObject(session)) return [];
     if (session.sessionPool === true && Array.isArray(session.lanes)) {
         const hasExact = session.lanes.some(lane => lane?.contextPolicy === 'verified-narrative-append');
-        const rows = [['Session mode', hasExact ? 'Shared Pool (Snapshot + Verified Narrative)' : 'Shared Pool (Snapshot)'], ['Retained lanes', sessionCount(session.lanes.length)]];
+        const hasPartition = session.lanes.some(lane => lane?.contextPolicy === 'partitioned-snapshot');
+        const rows = [['Session mode', hasPartition ? 'Shared Pool (Partitioned Narrative + Snapshot lanes)'
+            : hasExact ? 'Shared Pool (Snapshot + Verified Narrative)' : 'Shared Pool (Snapshot)'], ['Retained lanes', sessionCount(session.lanes.length)]];
         for (const [index, lane] of session.lanes.entries()) {
             if (!isPlainObject(lane) || lane.poolLane !== true) continue;
             const prefix = `Lane ${index + 1}`;
@@ -1113,7 +1118,8 @@ export function geminiBudgetScopeKey(settings, context) {
         || !['subscription','auto'].includes(g.backend)) return null;
     const scope = geminiSessionScope(settings, context);
     return scope ? JSON.stringify([scope.session_id, scope.session_epoch, scope.session_pool === true,
-        settings.endpointBase, g.backend, g.effort, g.exactNarrative === true]) : null;
+        settings.endpointBase, g.backend, g.effort, g.exactNarrative === true,
+        g.sharedPool === true && g.exactNarrative !== true && g.partitionedSnapshot === true && g.backend === 'subscription']) : null;
 }
 
 /** Inspect the already-injected ready-event request; do not modify it. */
@@ -1133,7 +1139,10 @@ export function geminiBudgetPreviewRequest(data, settings, context, yaml) {
     if (actual?.session_mode !== 'shared' || actual.workload !== 'narrative'
         || actual.session_id !== scope.session_id || actual.session_epoch !== scope.session_epoch
         || !['subscription','auto'].includes(actual.backend)) return null;
-    return { scopeKey, key: JSON.stringify([scopeKey,model]), body:{messages:data.messages} };
+    const partitioned=actual.partitioned_snapshot===true&&actual.session_pool===true
+        &&actual.exact_narrative!==true&&actual.backend==='subscription';
+    return { scopeKey, key: JSON.stringify([scopeKey,model]), body:{messages:data.messages,
+        ...(partitioned?{partitionedSnapshot:true}:{})} };
 }
 
 export async function fetchGeminiBudgetPreview(request, { sameOriginHeaders, fetchImpl = globalThis.fetch } = {}) {
@@ -1145,7 +1154,9 @@ export async function fetchGeminiBudgetPreview(request, { sameOriginHeaders, fet
     });
     if (!response.ok) throw new Error('Context preview unavailable.');
     const result = await response.json();
-    if (!geminiBudgetMeasurement(result?.budget)) throw new Error('Invalid context preview.');
+    if (!geminiBudgetMeasurement(result?.budget)
+        ||(request.body.partitionedSnapshot===true)!==(result?.budget?.partitionedProjection?.contextPolicy==='partitioned-snapshot'))
+        throw new Error('Invalid or incompatible context preview.');
     return result.budget;
 }
 
@@ -1154,7 +1165,10 @@ const budgetSeverities = ['normal','warning','high','critical','blocked'];
 
 /** Validate all values used by the gauge; missing data is never a zero. */
 export function geminiBudgetMeasurement(budget) {
-    const p=budget?.sharedProjection, status=p?.budgetStatus;
+    const p=budget?.partitionedProjection??budget?.sharedProjection, status=p?.budgetStatus;
+    if(budget?.partitionedProjection&&(p.contextPolicy!=='partitioned-snapshot'
+        ||!budgetCount(p.agentBytes)||!budgetCount(p.combinedBytes)||!budgetCount(p.combinedLimitBytes)
+        ||p.combinedLimitBytes===0||p.combinedBytes!==p.agentBytes+p.unpartitionedBytes))return null;
     if (!budgetCount(p?.unpartitionedBytes) || !budgetCount(p?.stdinLimitBytes) || !p.stdinLimitBytes
         || !budgetSeverities.includes(status?.severity)
         || !Number.isFinite(status.utilizationPct) || status.utilizationPct < 0
@@ -1181,8 +1195,15 @@ export function geminiBudgetRows(budget, deltaBytes=null) {
         const values=positions.map(p=>budget.byPosition?.[p]?.textBytes);
         return values.every(budgetCount)?kb(values.reduce((a,b)=>a+b,0)):'Unavailable';
     };
+    const partition=budget.partitionedProjection;
     return [
-        ['Projected Shared input',kb(measured.bytes)+' / '+kb(measured.limit)],
+        [partition?'Projected partitioned stdin':'Projected Shared input',kb(measured.bytes)+' / '+kb(measured.limit)],
+        ...(partition?[
+            ['Ordinary full-snapshot input (reference)',kb(budget.sharedProjection?.unpartitionedBytes)],
+            ['Immutable agent size',kb(partition.agentBytes)],
+            ['Combined agent + stdin',kb(partition.combinedBytes)+' / '+kb(partition.combinedLimitBytes)],
+            ['Partitioned preflight',sessionText(partition.preflight)],
+        ]:[]),
         [measured.headroom>=0?'Remaining input headroom':'Over input guard',kb(Math.abs(measured.headroom))],
         ['Change from previous preview',Number.isSafeInteger(deltaBytes)?(deltaBytes>0?'+':deltaBytes<0?'-':'')+kb(Math.abs(deltaBytes)):'Unavailable'],
         ['Leading system text',total('leading_system')],
@@ -1225,7 +1246,7 @@ export function memoryBooksPressureBinding(settings,context,budget) {
     const measured=geminiBudgetMeasurement(budget);
     const m=context?.extensionSettings?.STMemoryBooks?.moduleSettings;
     const meta=context?.chatMetadata;
-    if(!measured||measured.severity==='normal'||settings?.gemini?.memoryPressure!==true
+    if(!measured||budget?.partitionedProjection||measured.severity==='normal'||settings?.gemini?.memoryPressure!==true
         ||!geminiBudgetScopeKey(settings,context)||!isPlainObject(m)||m.manualModeEnabled
         ||(context.groupId!==null&&context.groupId!==undefined&&context.groupId!=='')
         ||meta?.STMemoryBooks?.narratorMode?.enabled===true)return null;
@@ -1319,7 +1340,7 @@ function pressureMatches(messages,rows) {
 
 export function memoryBooksPressurePlan(budget,doc,moduleSettings,messages) {
     const measured=geminiBudgetMeasurement(budget);
-    if(!measured||measured.severity==='normal')return null;
+    if(!measured||budget?.partitionedProjection||measured.severity==='normal')return null;
     const source=doc?.entries;
     if(!source||typeof source!=='object')return null;
     const entries=Array.isArray(source)?source:Object.values(source);
@@ -1569,7 +1590,7 @@ function boot() {
         const scopeKey=request.scopeKey;
         // Copy the exact browser text at the time the preview body is
         // serialized, before another ready-event handler can change it.
-        let memoryMessages=settings.gemini.memoryPressure===true
+        let memoryMessages=settings.gemini.memoryPressure===true&&request.body.partitionedSnapshot!==true
             ? memoryPressureMessageSnapshot(request.body.messages):null;
         const stillCurrent=()=>!disposed&&gen===budgetGen
             &&geminiBudgetScopeKey(getSettings(),currentGeminiContext())===scopeKey;
@@ -1583,7 +1604,7 @@ function boot() {
             lastBudgetPreview=trend;
             // Do not await the optional book read in the generation path.
             // The current prompt is used only for this ephemeral match.
-            if(settings.gemini.memoryPressure===true&&trend.severity!=='normal'){
+            if(settings.gemini.memoryPressure===true&&trend.severity!=='normal'&&!budget.partitionedProjection){
                 const pressureBox=el('div','st-subs-session-box','Checking MemoryBooks consolidation readiness…');
                 box.append(pressureBox);
                 const binding=memoryBooksPressureBinding(settings,current,budget);
@@ -1616,7 +1637,7 @@ function boot() {
             }
             if(trend.severityChanged&&trend.severity!=='normal'){
                 const m=geminiBudgetMeasurement(budget);
-                toast?.warning?.('Shared context preview: '+m.percent.toFixed(1)+'% of the input guard. '
+                toast?.warning?.((budget.partitionedProjection?'Partitioned stdin preview: ':'Shared context preview: ')+m.percent.toFixed(1)+'% of the input guard. '
                     +(m.severity==='blocked'?'The final backend request may be rejected.':'Check remaining headroom before more context accumulates.'),'Subscriptions');
             }
         } catch {
@@ -2085,11 +2106,21 @@ function boot() {
             sharedControls.append(makeHelp('Opt-in: keep one independent Snapshot session per compatible runtime within this saved chat. Compatible chat and auxiliary tasks share a lane. Other models, efforts and runtime settings get separate lanes. The existing single-conversation Shared mode remains available. Switching strategies does not migrate old sessions; reset the chat to start fresh.'));
             const exactNarrativeControl = makeCheckboxRow('Verified narrative append (experimental)', 'stSubsGeminiExactNarrative', settings.gemini.exactNarrative === true, (v) => {
                 settings.gemini.exactNarrative = v;
+                if (v) settings.gemini.partitionedSnapshot = false;
+                updateSessionControls();
                 invalidateBudgetPreview();
                 saveSettingsDebounced();
                 void refreshGeminiSession();
             });
             sharedControls.append(exactNarrativeControl, makeHelp('Requires Shared Pool. Main chat gets a separate exact-history lane. Only an unchanged complete prefix, verified previous reply and one new plain text user message can resume. Edited, hidden or moved prompts rebuild; auxiliary lanes remain Snapshot. The complete current prompt must still fit the existing 180 KB guard. This may reduce repeated bytes on compatible turns, but frequent dynamic state changes can reduce cache reuse.'));
+            const partitionedSnapshotControl = makeCheckboxRow('Partitioned Snapshot narrative (experimental)', 'stSubsGeminiPartitionedSnapshot', settings.gemini.partitionedSnapshot === true, (v) => {
+                settings.gemini.partitionedSnapshot = v;
+                updateSessionControls();
+                invalidateBudgetPreview();
+                saveSettingsDebounced();
+                void refreshGeminiSession();
+            });
+            sharedControls.append(partitionedSnapshotControl, makeHelp('Subscription-only Shared Pool, mutually exclusive with Verified Append. Moves the original leading system block into an immutable private session agent. Later instructions, all history and the current message stay in the stdin snapshot. Any leading change rebuilds the narrative agent. Existing stdin and combined guards still apply. Custom-agent placement changes the provider representation; live narrative equivalence is not guaranteed. The MemoryBooks pressure handoff applies only to ordinary snapshots.'));
             const maxTurnsLabel = el('label', 'st-subs-label', 'Shared calls before rebuilding');
             maxTurnsLabel.htmlFor = 'stSubsGeminiSharedMaxTurns';
             const maxTurnsInput = document.createElement('input');
@@ -2144,7 +2175,10 @@ function boot() {
             function updateSessionControls() {
                 const shared = settings.gemini.sessionMode === 'shared';
                 sharedControls.hidden = !shared;
-                exactNarrativeControl.hidden = !settings.gemini.sharedPool;
+                exactNarrativeControl.hidden = !settings.gemini.sharedPool
+                    || (settings.gemini.backend === 'subscription' && settings.gemini.partitionedSnapshot === true);
+                partitionedSnapshotControl.hidden = !settings.gemini.sharedPool || settings.gemini.exactNarrative === true
+                    || settings.gemini.backend !== 'subscription';
                 ttlInput.value = String(shared ? settings.gemini.sharedTtlMinutes : settings.gemini.sessionTtlMinutes);
                 ttlLabel.textContent = shared ? 'Shared idle session retention (minutes)' : 'Idle session retention (minutes)';
                 ttlInput.classList.remove('st-subs-invalid');

@@ -42,7 +42,8 @@ const prompt = readFileSync(0, 'utf8');
 const agent = opt('--agent');
 const agentMd = readFileSync(join(process.cwd(), '.agents', 'agents', agent, 'agent.md'), 'utf8');
 appendFileSync(process.env.FAKE_NATIVE_RUNS, JSON.stringify({ args, prompt, agent, agentMd, pid: process.pid }) + '\n');
-if (opt('--log-file')) writeFileSync(opt('--log-file'), 'I manager.go:1] Starting new conversation (agent=true)\n');
+if (opt('--log-file')) writeFileSync(opt('--log-file'), config.unknownAgentLog
+    ? 'Unrecognized log format\n' : 'I manager.go:1] Starting new conversation (agent=true)\n');
 const out = (event) => process.stdout.write(JSON.stringify(event) + '\n');
 const requestedId = opt('--conversation');
 const id = config.wrongId ? 'wrong-' + randomUUID() : requestedId || 'native-' + randomUUID();
@@ -62,7 +63,8 @@ if (config.emptyError) {
     out({ event: 'result', result: { conversation_id: '', status: 'ERROR', error: 'Original upstream problem' } });
     process.exitCode = 3;
 } else {
-    out({ event: 'init', conversation_id: id, init: { model: opt('--model'), agent } });
+    out({ event: 'init', conversation_id: id, init: { model: opt('--model'),
+        ...(config.omitAgentIdentity ? {} : { agent: config.wrongAgentIdentity ? 'different-agent' : agent }) } });
     if (config.replay) step(1, { state: 'DONE', step_type: 'agent_response', text_delta: 'First reply.', usage: snapshots[0] });
     step(index * 2, { state: 'DONE', step_type: 'user_input' });
     if (config.hang) {
@@ -820,4 +822,104 @@ test('verified narrative rebuild with a modified agent never sends only the comp
     assert.equal(after.lastReason, 'session_agent_missing_or_changed');
     assert.equal(after.turnCount, 1);
     assert.ok(after.submittedBytes > Buffer.byteLength(next.at(-1).content, 'utf8'));
+});
+
+
+// Keep the subscription fixture independent of a developer's real agy
+// settings.json. HOME/USERPROFILE are restored even on assertion failure.
+async function withSubscriptionFixture(run) {
+    const home=mkdtempSync(join(directory,'subscription-home-'));
+    const previous={HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE};
+    process.env.HOME=home;
+    process.env.USERPROFILE=home;
+    try { return await run(); }
+    finally {
+        for(const [key,value] of Object.entries(previous)){
+            if(value===undefined)delete process.env[key];else process.env[key]=value;
+        }
+    }
+}
+
+test('partitioned narrative bootstraps a large canonical request, retains the exact agent, rebuilds on memory changes', async()=>{
+    await withSubscriptionFixture(async()=>{
+        const manager=isolatedRegistry();
+        const identity={sessionId:randomUUID(),workload:'narrative',sessionEpoch:'0',sessionMode:'shared',sessionPool:true};
+        const settings=settingsFor(identity,{backend:'subscription',sessionMode:'shared',sessionPool:true,partitionedSnapshot:true});
+        const lane=()=>manager.inspect(identity).lanes.find(l=>l.contextPolicy==='partitioned-snapshot');
+        const leading='Stable rule: alpha. '+'a'.repeat(65000)+' Old memory marker.';
+        const history='History marker. '+'h'.repeat(125000);
+        const first=[{role:'system',content:leading},{role:'user',content:history},{role:'assistant',content:'Previous narration.'},
+            {role:'system',content:'Current post-history marker.'},{role:'user',content:'New turn.'}];
+        configure();
+        assert.equal((await chat(first,settings)).res.statusCode,200);
+        const before=lane(), firstRun=runs().at(-1);
+        assert.equal(before.state,'ready');
+        assert.match(firstRun.agentMd,/Stable rule: alpha/);
+        assert.match(firstRun.agentMd,/Old memory marker/);
+        assert.doesNotMatch(firstRun.agentMd,/History marker|Current post-history marker|New turn/);
+        assert.doesNotMatch(firstRun.prompt,/Stable rule: alpha|Old memory marker/);
+        assert.match(firstRun.prompt,/History marker/);
+        assert.match(firstRun.prompt,/<post_history_instructions>\nCurrent post-history marker/);
+        assert.match(firstRun.prompt,/User: New turn/);
+        assert.ok(Buffer.byteLength(firstRun.prompt)<=180000);
+        assert.ok(Buffer.byteLength(firstRun.agentMd)+Buffer.byteLength(firstRun.prompt)<=720000);
+        const second=[...first,{role:'assistant',content:REPLIES[0]},{role:'system',content:'Changed current state.'},{role:'user',content:'Next turn.'}];
+        configure({turn:1,replay:true});
+        assert.equal((await chat(second,settings)).res.statusCode,200);
+        assert.equal(lane().conversationId,before.conversationId);
+        assert.equal(lane().lastReason,'partitioned_snapshot');
+        assert.equal(runs().at(-1).agentMd,firstRun.agentMd);
+        assert.match(runs().at(-1).prompt,/Changed current state/);
+        assert.doesNotMatch(runs().at(-1).prompt,/Stable rule: alpha/);
+        // Same-runtime auxiliary work must not borrow the partitioned agent.
+        const aux={...identity,workload:'extension'};
+        configure({response:'Extracted.'});
+        assert.equal((await chat([{role:'user',content:'Extract names.'}],settingsFor(aux,{backend:'subscription',sessionMode:'shared',sessionPool:true}))).res.statusCode,200);
+        const sibling=manager.inspect(identity).lanes.find(l=>l.contextPolicy==='request-snapshot');
+        assert.ok(sibling);
+        assert.doesNotMatch(runs().at(-1).agentMd,/Old memory marker/);
+        const consolidated=[{role:'system',content:leading.replace('Old memory marker.','New arc marker.')},
+            {role:'user',content:'Recent user action.'},{role:'assistant',content:REPLIES[1]},
+            {role:'system',content:'Revised current state.'},{role:'user',content:'After consolidation.'}];
+        configure();
+        assert.equal((await chat(consolidated,settings)).res.statusCode,200);
+        const after=lane(), rebuilt=runs().at(-1);
+        assert.notEqual(after.conversationId,before.conversationId);
+        assert.equal(after.lastReason,'leading_system_changed');
+        assert.equal(after.turnCount,1);
+        assert.match(rebuilt.agentMd,/New arc marker/);
+        assert.doesNotMatch(rebuilt.agentMd,/Old memory marker/);
+        assert.doesNotMatch(rebuilt.prompt,/Old memory marker|History marker/);
+        assert.match(rebuilt.prompt,/Revised current state/);
+        assert.equal(manager.inspect(identity).lanes.find(l=>l.conversationId===sibling.conversationId).turnCount,sibling.turnCount);
+    });
+});
+
+test('partitioned agent identity and positive bootstrap load evidence are mandatory, with no automatic retry', async()=>{
+    await withSubscriptionFixture(async()=>{
+        for(const fixture of [{wrongAgentIdentity:true},{omitAgentIdentity:true},{unknownAgentLog:true}]){
+            const manager=isolatedRegistry();
+            const identity={sessionId:randomUUID(),workload:'narrative',sessionEpoch:'0',sessionMode:'shared',sessionPool:true};
+            const settings=settingsFor(identity,{backend:'subscription',sessionMode:'shared',sessionPool:true,partitionedSnapshot:true});
+            configure(fixture);
+            const count=runs().length;
+            const result=await chat(INITIAL_MESSAGES,settings);
+            assert.equal(result.res.statusCode,502);
+            assert.equal(runs().length,count+1);
+            assert.equal(manager.inspect(identity).lanes[0].state,'invalid');
+            assert.equal(result.writer.text,'');
+        }
+    });
+});
+
+test('explicit partitioned intent rejects incompatible billing/mode before invoking any provider',async()=>{
+    const identity={sessionId:randomUUID(),workload:'narrative',sessionEpoch:'0'};
+    const count=runs().length;
+    for(const patch of [{backend:'auto'},{backend:'api'},{sessionMode:'adaptive'},{sessionPool:false},
+        {workload:'extension'},{exactNarrative:true}]){
+        const result=await chat(INITIAL_MESSAGES,settingsFor(identity,{backend:'subscription',sessionMode:'shared',
+            sessionPool:true,partitionedSnapshot:true,...patch}));
+        assert.equal(result.res.statusCode,400);
+    }
+    assert.equal(runs().length,count);
 });

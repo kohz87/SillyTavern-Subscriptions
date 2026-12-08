@@ -123,3 +123,65 @@ node --test test/gemini-session.test.js test/gemini-session-integration.test.js 
   test/gemini-shared-session.test.js test/gemini-shared-pool.test.js \
   test/exact-narrative.test.js test/component-frame.test.js
 ```
+
+
+## Phase 11: experimental Partitioned Snapshot (3.6.0 development)
+
+Google documents main-agent Markdown instructions compiled into the system
+prompt: https://antigravity.google/blog/introducing-custom-agents/ and
+https://antigravity.google/docs/cli/subagents/. Headless user prompts and
+resumption remain the documented interfaces. This mode uses the existing
+isolated custom agent implementation, not a new provider endpoint.
+
+Opt in explicitly in the panel, with Subscription-only Shared Pool and
+Verified Append off. Main narrative requests use partitioned_snapshot:true;
+background profiles stay in their normal Snapshot lanes. Plain text only;
+no assistant prefill, unknown metadata, or multimodal content. The complete
+original leading run of system messages becomes the immutable agent section.
+No later instruction, transcript, or user input is moved into the agent.
+The current remainder is folded using the normal transcript renderer.
+The scope section explains that the remainder is the complete current
+history and task. The canonical request is still the source of truth.
+
+This is not role-preserving native message import. The actual agent Markdown
+renderer escapes H1 headings; system instructions now really live in the
+native system prompt rather than in the folded user input. Equivalent live
+model behavior, complete provider-side loading and cache benefits need a
+separate validation. New agents must show expected identity and positive
+load evidence; resumes require expected identity, local file verification,
+matching original leading-block digest and matching generated-agent hash.
+No silent fallback, inference retry or billing change. Checkpoints and
+missing fresh indexed DONE generation invalidate retention.
+
+Preflight checks the complete canonical snapshot JSON, actual folded stdin
+(180000), actual rendered agent Markdown + stdin (720000), and conservative
+initial session submission estimate (720000). No trimming, history spill,
+file-reading tools, or prompt chunking. Initial estimate includes agent
+bytes plus max(remaining JSON, stdin); resumed requests count max(remaining
+JSON, stdin) and each delivered reply. The estimate is not actual model
+tokens or provider limits. If the prefix changes, even by one byte or a
+MemoryBooks consolidation, rebuild with the complete current partition.
+Do not mutate any retained agent. Native compaction is an integrity boundary.
+Earlier dynamic snapshots remain in native history as in ordinary Shared.
+
+The preview shows actual planned stdin, agent Markdown and combined size,
+with the ordinary full-snapshot input for comparison. MemoryBooks pressure
+handoff is disabled for this policy because matching an entry in the agent
+does not imply stdin reduction. Local agent files contain leading system
+text in the existing private agent directory (0600 files/0700 directories
+on POSIX). Existing session reset/retention removes mappings, not old
+agent files or native histories; evaluate cleanup before production rollout.
+
+No production installation has been changed. Test on the development
+checkout before considering a deployment; this commit does not establish
+live long-context support or exact native replacement.
+
+Regression commands (all provider fixtures are fake local CLI processes):
+```bash
+node --test test/partitioned-snapshot.test.js test/gemini-session-integration.test.js \
+  test/gemini-session.test.js test/gemini-shared-session.test.js \
+  test/gemini-shared-pool.test.js test/exact-narrative.test.js test/component-frame.test.js \
+  test/context-budget.test.js test/context-budget-monitor.test.js \
+  test/ui-context-budget.test.js test/ui-memory-pressure.test.js test/ui-shared-pool.test.js \
+  test/ui.test.js test/settings.test.js test/gemini-session-http.test.js
+```

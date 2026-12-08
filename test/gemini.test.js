@@ -43,7 +43,9 @@ const agent = opt('--agent');
 const FALLBACK_LOG = 'W session.go:94] Agent "' + agent + '" not found, falling back to default\nI conversation_manager.go:512] Starting new conversation (agent=false)\n';
 if (log) {
     writeFileSync(log, scenario === 'fallback' ? FALLBACK_LOG
-        : scenario === 'fallback-late' ? 'I server.go:1] starting\n'
+        : scenario === 'fallback-late' || scenario === 'agent-view-unknown' ? 'I server.go:1] starting\n'
+        : scenario === 'agent-view-fallback' ? 'I conversation_manager.go:983] Starting new conversation (agent=false, agentView=true)\n'
+        : scenario === 'agent-view' || scenario === 'agent-view-wrong-name' ? 'I conversation_manager.go:983] Starting new conversation (agent=true, agentView=false)\n'
         : 'I conversation_manager.go:512] Starting new conversation (agent=true)\n');
 }
 if (env.FAKE_AGY_DUMP) {
@@ -54,7 +56,7 @@ if (env.FAKE_AGY_DUMP) {
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const step = (i, o) => out({ event: 'step_update', step_update: { conversation_id: 'c', step_index: i, ...o } });
 const usage = { input_tokens: 11, output_tokens: 5, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 16 };
-out({ event: 'init', conversation_id: 'c', init: { model: opt('--model'), agent: opt('--agent'), tools: ['run_command', 'view_file'] } });
+out({ event: 'init', conversation_id: 'c', init: { model: opt('--model'), agent: scenario === 'agent-view-wrong-name' ? 'different-agent' : opt('--agent'), tools: ['run_command', 'view_file'] } });
 step(0, { state: 'DONE', step_type: 'user_input' });
 const hang = () => setInterval(() => {}, 1000);
 switch (scenario) {
@@ -62,6 +64,7 @@ case 'fallback-late':
     appendFileSync(log, FALLBACK_LOG);
     // fall through
 case 'ok': case 'fallback':
+case 'agent-view': case 'agent-view-fallback': case 'agent-view-unknown': case 'agent-view-wrong-name':
     step(1, { state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Hel' });
     step(1, { state: 'DONE', step_type: 'agent_response', text_delta: 'lo', usage });
     out({ event: 'result', result: { status: 'SUCCESS', response: 'Hello', usage } });
@@ -270,6 +273,14 @@ test('agentLoadState reads agy\'s log lines', () => {
     assert.equal(agentLoadState(`W x] Agent "${CHAT_AGENT_NAME}" not found, falling back to default`), 'fallback');
     assert.equal(agentLoadState('I x] Starting new conversation (agent=false)'), 'fallback');
     assert.equal(agentLoadState('nothing useful'), 'unknown');
+    assert.equal(agentLoadState('I1208 14:22:48.819852       1 conversation_manager.go:983] Starting new conversation (agent=true, agentView=false)'), 'loaded');
+    assert.equal(agentLoadState('Starting new conversation (agent=true, agentView=true)'), 'loaded');
+    assert.equal(agentLoadState('Starting new conversation (agent=false, agentView=true)'), 'fallback');
+    assert.equal(agentLoadState('Starting new conversation (agent=false, agentView=false)'), 'fallback');
+    assert.equal(agentLoadState('Starting new conversation (agentView=true)'), 'unknown');
+    assert.equal(agentLoadState('Starting new conversation (agent=true, agentView=unknown)'), 'unknown');
+    assert.equal(agentLoadState('Starting new conversation (agent=true, agentView=false'), 'unknown');
+    assert.equal(agentLoadState('Starting new conversation (agent=true, agentView=false)\nStarting new conversation (agent=false, agentView=true)'), 'fallback');
 });
 
 test('ensureChatAgent writes a tool-less, non-inheriting agent definition', () => {
@@ -406,6 +417,26 @@ test('runAgy fails closed when agy falls back to its default agent', async () =>
     let text = '';
     await assert.rejects(runAgy({ prompt: 'p', model: 'm', onText: (d) => { text += d; return false; } }), (err) => err.httpStatus === 500 && /isolated chat agent/.test(err.message));
     assert.equal(text, '', 'nothing from the fallback agent is streamed');
+});
+
+test('strict AGY agent proof accepts 1.5.26 startup marker and rejects fallback, unknown or mismatched identity', async () => {
+    const opts = { prompt: 'p', model: 'm', requireNamedAgent: true, requireAgentLoadProof: true };
+    resetEnv({ FAKE_AGY_SCENARIO: 'agent-view', FAKE_AGY_VERSION: '1.5.26' });
+    let text = '';
+    const result = await runAgy({ ...opts, onText: d => { text += d; return false; } });
+    assert.equal(text, 'Hello');
+    assert.equal(result.complete, true);
+    for (const [scenario, message] of [
+        ['agent-view-fallback', /isolated chat agent/],
+        ['agent-view-unknown', /Could not verify that the partitioned system agent loaded/],
+        ['agent-view-wrong-name', /did not confirm the expected partitioned agent identity/],
+    ]) {
+        resetEnv({ FAKE_AGY_SCENARIO: scenario, FAKE_AGY_VERSION: '1.5.26' });
+        text = '';
+        await assert.rejects(runAgy({ ...opts, onText: d => { text += d; return false; } }),
+            err => err.noRetry === true && message.test(err.message));
+        assert.equal(text, '', 'unverified agent must not emit reply text');
+    }
 });
 
 test('runAgy stops a turn that uses a tool, but tolerates the inert ones', async () => {

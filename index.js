@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.6.0';
+export const UI_VERSION = '3.6.1';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 

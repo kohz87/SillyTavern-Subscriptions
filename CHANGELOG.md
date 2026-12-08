@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.6.1 — Compact dashboard and AGY quota
+
+- Put Gemini account quota, input budget and per-lane session cards ahead of configuration. Retain full diagnostics, copyable session metadata and all existing settings under expandable sections.
+- Show observed subscription success and successful quota reads with timestamps, without claiming a permanent verified login or available generation capacity.
+- Read provider-reported quota groups, fractions and reset times through the official AGY 1.5.22+ `agy usage --json` command. Manual refresh only, sanitized environment, bounded execution, 60-second coalescing/cache, no model prompt, private endpoint or API-key fallback. Treat epoch reset timestamps as absent.
+- Keep all v3.6.0 transport policies, prompt assembly, session guards and persisted settings unchanged. Update both server and UI, restart SillyTavern and hard-refresh. See [compact dashboard guide](docs/COMPACT_DASHBOARD.md).
+- The user-host AGY 1.5.25 quota response reported zero turns and zero tokens. The user confirmed the subsequent UI/status correction working with AGY 1.5.26. These observations do not constitute a full cross-provider or cross-platform live regression.
+
+## 3.6.0 — Experimental Partitioned Snapshot
+
+- Add optional Subscription-only Shared Pool narrative partitioning. Keep the entire original leading system block in an immutable private agent and send the remaining context as a snapshot. Rebuild on leading-system changes; auxiliary workloads retain independent Snapshot lanes.
+- Preserve the 180,000-byte stdin guard and 720,000-byte combined/submission safeguards. No arbitrary native history replacement, silent truncation, or API fallback.
+- Introduce local exact component compilation/reconstruction and agent-file recovery checks. Local component deltas do not imply remote incremental synchronization.
+- Live user-host generation, cache reuse, rollback and leading-system-triggered rebuilding were demonstrated. Combined live requests above 180 KB and narrative equivalence remain unverified. See [component synchronization contract](docs/COMPONENT_SYNC_V36.md).
+
+## 3.5.x — Context observability and verified append
+
+- 3.5.0: opt-in same-origin pre-submit context budget preview with pressure thresholds, position breakdown and exact-repeat counts.
+- 3.5.1: opt-in Verified Narrative Append for an exact compatible history prefix and one new user message; reject unsafe reuse. Explicit API-only canonical transport remains a separate option.
+- 3.5.2: advisory MemoryBooks pressure and consolidation readiness for supported ordinary Snapshot requests, with manual handoff only.
+
 ## 3.4.2 (preview): Shared profile compatibility
 
 - Fix auxiliary admission when a Connection Manager Custom profile uses a Chat Completion preset saved under another API source. SillyTavern can otherwise omit Custom Include Body before applying the profile's source override.

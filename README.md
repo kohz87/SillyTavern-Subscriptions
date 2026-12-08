@@ -18,12 +18,23 @@ shows up, the rest stay out of the way.
   <img src="docs/images/panel-2.png" width="49%" alt="Status and quota view: Claude, Codex and Gemini all ready on subscription logins, with live usage windows for Claude and Codex">
 </p>
 
+## Fork: v3.6.1
+
+This fork of [LukaTheHero's original Subscriptions plugin](https://github.com/LukaTheHero/SillyTavern-Subscriptions) extends Gemini with native session reuse, Shared Pool, opt-in Verified Narrative Append and experimental Partitioned Snapshot, context budget monitoring, MemoryBooks pressure assistance, compact session cards and AGY subscription quota.
+
+- [Gemini sessions](docs/GEMINI_SESSIONS.md)
+- [Shared Pool and auxiliary profiles](docs/GEMINI_SHARED_POOL.md)
+- [Partitioned Snapshot and component contract](docs/COMPONENT_SYNC_V36.md)
+- [Compact dashboard and quota](docs/COMPACT_DASHBOARD.md)
+
+Quota refresh requires AGY 1.5.22+ and explicit Subscription-only Gemini routing. It reports provider quota, not token counts, and does not request a generation. Partitioned Snapshot is experimental and still resends the mutable context; it does not remove previous native snapshots. All existing safeguards and opt-in defaults remain in place.
+
 ## Quick start
 
 1. Server plugin, from your SillyTavern folder (the one with `server.js`):
 
    ```bash
-   node plugins.js install https://github.com/LukaTheHero/SillyTavern-Subscriptions
+   node plugins.js install https://github.com/kohz87/SillyTavern-Subscriptions
    cd plugins/SillyTavern-Subscriptions
    npm install
    ```
@@ -113,7 +124,7 @@ remove them later.
 `server.js`):
 
 ```bash
-node plugins.js install https://github.com/LukaTheHero/SillyTavern-Subscriptions
+node plugins.js install https://github.com/kohz87/SillyTavern-Subscriptions
 cd plugins/SillyTavern-Subscriptions
 npm install
 ```
@@ -186,7 +197,7 @@ Settings in the panel apply from the next message — no reconnect needed.
 | | Idle session retention | 1–10,080 minutes; default 360 for exact modes and a separate 30-minute setting for Shared. Sliding inactivity policy for the plugin mapping, independent of provider cache lifetime. Does not delete AGY history or stored session agents. |
 | | Shared limits and profile setup | Default 32 completed calls per conversation (configurable 2–200); rebuilds before another snapshot exceeds an estimated 720,000 submitted bytes. Each framed task must fit the 180,000-byte CLI stdin budget. The panel supplies an opt-in preset macro for extension requests. |
 | | Session diagnostics | Optional metadata-only server logs. The current chat panel shows conversation ID, routing reason, last-request usage and cumulative CLI counters. *Reset session* gives the chat a new session identity. |
-| Status & quota | Refresh | Per provider and per selected backend: CLI found (with version), login state, routing, key availability, Claude 5h/7d windows (plus per-model weekly caps and Extra Usage), Codex rate limits. |
+| Status & quota | Refresh | Per provider and per selected backend: CLI found (with version), login state, routing, key availability, Claude 5h/7d windows (plus per-model weekly caps and Extra Usage), Codex rate limits, and Gemini subscription quota (manual refresh with supported AGY CLI). |
 
 Leave SillyTavern's native **Reasoning Effort** dropdown on *Auto*; the panel
 replaces it. Temperature/Top-P are forwarded only on Gemini's API backend (the

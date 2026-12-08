@@ -571,6 +571,11 @@ export function injectRequestSettings(data, settings, context, yaml) {
         || !isOurEndpoint(data.custom_url, settings)) return false;
     const manual = readGeminiSessionConfig(data.custom_include_body, yaml);
     const session = buildGeminiSessionOptions(settings, data, context, manual);
+    // B2 phase 1 diagnostic labels: main-chat turn kind + chat identity (hashed server-side; no routing effect).
+    if (!manual && ['normal', 'swipe', 'regenerate', 'continue'].includes(data.type)) {
+        const chatIdentity = geminiChatIdentity(context, settings?.gemini?.clientId);
+        if (chatIdentity) Object.assign(session, { diag_turn: data.type, diag_chat: chatIdentity });
+    }
     data.custom_include_body = mergeIncludeBody(data.custom_include_body, buildSubscriptionsBlock(settings, data, session), yaml);
     return true;
 }

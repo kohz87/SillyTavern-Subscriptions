@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Gemini append mode; native-session modes removed
+
+- Add the append mode for main-chat Gemini turns on the Antigravity CLI: one conversation per chat, resumed with only the new messages while the earlier prompt is unchanged. Optional restore on reroll and swipe. Both are panel checkboxes, on by default.
+- Remove the Adaptive, Persistent and Shared session modes, Shared Pool, Verified Narrative Append, Partitioned Snapshot, Stable Core, the context budget preview and MemoryBooks pressure check, their server routes (`/gemini/session`, `/gemini/session/reset`, `/gemini/context-budget`), tests, benchmarks and Z3 proof scripts. In the live pilot they were measured worse than, or made obsolete by, the append mode.
+- Saved settings and request fields for the removed modes are ignored. `{{subscriptions_gemini_shared}}` in a saved preset still expands, to plain Gemini settings.
+- Update both server and UI, restart SillyTavern and refresh the browser.
+
 ## 3.6.1 — Compact dashboard and AGY quota
 
 - Put Gemini account quota, input budget and per-lane session cards ahead of configuration. Retain full diagnostics, copyable session metadata and all existing settings under expandable sections.

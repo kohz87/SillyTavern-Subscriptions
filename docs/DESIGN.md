@@ -179,52 +179,27 @@ plugin, so a key is only ever billed after the user opts in (Auto or API).
 
 ## Gemini specifics
 
-* Native sessions are opt-in. The default stateless path still folds the full
-  prompt into a fresh AGY call. `adaptive` and `persistent` require an explicit
-  chat/workload/reset-epoch identity; UI auto-assignment uses the ST account's
-  saved random namespace, character avatar or group ID, and actual chat file.
-* `session-manager.js` retains one private, atomic checkpoint per hashed
-  identity, with input-message hashes, reply hash, native conversation ID,
-  immutable agent hash and cumulative usage. A per-identity queue serializes
-  requests within one server process. An in-flight marker written before
-  invoking AGY makes an interrupted process unsafe to resume after restart.
-* `context-sync.js` permits only the complete prior request, its delivered
-  assistant answer, and a non-empty appended instruction. Earlier prompt
-  edits, changed replies, regenerated/swiped branches and moving injected
-  context rebuild in Adaptive mode or fail 409 in Persistent mode. There is
-  no heuristic prompt matching or editing of AGY's internal conversation DB.
-* Experimental `shared` uses a disjoint scope keyed by account/chat identity
-  and epoch; explicit workload labels share that queue and native ID. Each
-  request appends a complete framed current snapshot, without asserting exact
-  equality with native history. Old instructions and auxiliary outputs remain
-  in that history; framing is a model instruction, not semantic isolation.
-  Shared uses only the base immutable agent and rejects snapshots needing
-  spill/truncation before writing an in-flight marker. Default sliding idle
-  retention is 30 minutes; 32 completed calls or an estimated 720,000 submitted
-  JSON/visible-response bytes trigger a rebuild before the next append.
-  This meter excludes provider/reasoning overhead and is not a token limit.
-* The frontend's opt-in `subscriptions_gemini_shared` macro resolves the saved
-  current chat and epoch at each auxiliary preset expansion. JSON string braces
-  are escaped to survive subsequent macro passes. Connection Manager calls
-  using a saved Chat Completion preset can join without a settings-ready event;
-  missing preset expansion does not implicitly borrow a current chat. Main
-  narrative requests still use the normal event. Edit/delete/swipe events rotate
-  the Shared epoch; swipe/regenerate requests additionally request a rebuild.
-* The first exact-mode session turn uses a uniquely named isolated agent; any large
-  initial context spilled into its definition stays immutable. Subsequent
-  turns send only the compatible suffix with `--conversation <id>` and the
-  same `--agent`. A complete successful CLI result whose terminal response
-  matches the delivered text is required before commit. Stops, cancellation,
-  prefills, mismatched IDs or transformed replies invalidate the checkpoint.
-* `usage.js` deduplicates completed model/checkpoint step usage by index,
-  ignores replayed steps and falls back to differences of cumulative result
-  counters. Missing/reset telemetry stays unknown. Native mode defaults to
-  uncached-input accounting; stateless keeps its existing accounting unless
-  the explicit environment override is supplied. Thinking is part of output.
-* Session POST routes expose scoped metadata only. The panel rotates a saved
-  chat reset epoch so an old in-flight response cannot reattach its mapping.
-  [GEMINI_SESSIONS.md](GEMINI_SESSIONS.md) covers retention, isolated background
-  workloads, deployment limits and live validation.
+* The append mode (`append-lane.js`) is on by default for main-chat turns.
+  The panel sends the turn kind and the chat identity (the ST account's saved
+  random namespace, character avatar or group ID, and chat file); the server
+  keeps one lane per chat in memory: the native conversation ID, the lead
+  (system) text, and the native record of the history it was given. A turn
+  resumes with `--conversation <id>` and only the messages after the last
+  assistant reply when the request's history equals that record. Tolerated
+  differences: Story Suite's comment/`<Changes>` block strip on older replies
+  and plain user forms. A changed lead, model or effort, a gap over 20 minutes,
+  8 turns, about 150k prompt tokens, an edited message or a continue starts
+  fresh. A failed resume before any output falls back to a fresh request.
+* With restore on, the lane copies agy's conversation database (`.db` and
+  `-wal`) after each accepted turn, up to 10 per lane, and copies the matching
+  one back for a reroll, a swipe or a return to an earlier swipe. The first
+  step index of the resumed run must follow the saved state, or the run is
+  stopped before output and sent fresh. Conversations replaced by a fresh
+  swipe are kept (up to 3) while the lead, model and effort are unchanged.
+  Lanes and copies are cleared when the plugin restarts.
+* `prefix-diag.js` writes a metadata-only per-turn log (sizes, hashes, usage,
+  the append decision) to `.runtime/gemini-logs/prefix-diag.jsonl` while
+  `prefix-diag.on` exists there; `scripts/prefix-diag-report.mjs` reads it.
 * Prompt on **stdin** with `--input-format text` (no `-p`): avoids the
   command-line length limit on long chats.
 * Every turn runs a plugin-owned workspace agent

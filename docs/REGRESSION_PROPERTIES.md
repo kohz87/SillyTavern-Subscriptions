@@ -1,5 +1,7 @@
 # Regression properties and invariant audit
 
+> **Note:** The native-session modes (Adaptive, Persistent, Shared, Shared Pool), Partitioned Snapshot, the context budget preview, the session benchmarks and the Z3 proof scripts were removed (see CHANGELOG, Unreleased). Sections about them below are historical.
+
 ## 3.3.0 Shared-mode additions
 
 The historical audit below remains scoped to the 3.2.1 baseline. Shared mode

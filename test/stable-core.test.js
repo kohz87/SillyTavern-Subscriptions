@@ -27,7 +27,7 @@ test('split squashed leading message only at exact ordered prefix; reconstruct e
     assert.equal(plan.counts.matchedStaticTextBytes,Buffer.byteLength(rules+more));
     assert.equal(plan.counts.matchedDynamicTextBytes,Buffer.byteLength(memory));
     assert.equal(plan.counts.leadingTextBytes,Buffer.byteLength(sample[0].content));
-    assert.equal(plan.coreTextBytes+plan.counts.leadingTextBytes-plan.coreTextBytes,plan.counts.leadingTextBytes);
+    assert.equal(plan.coreTextBytes+Buffer.byteLength(plan.mutable[0].content),plan.counts.leadingTextBytes);
     assert.ok(plan.projection.prompt.includes(memory));
     assert.ok(plan.projection.prompt.includes(more));
     assert.ok(!plan.projection.prompt.includes(rules));
@@ -77,6 +77,7 @@ test('unknown metadata and malformed UTF-16 are never projected; actual guard ac
     const huge='M'.repeat(175000);
     const m=[s(rules+'\n'+huge),u('x'.repeat(7000))];
     const p=planStableCoreProjection(m,{components});
+    assert.equal(p.status,'projected');
     assert.equal(p.baseline.preflight,'accepted');
     assert.equal(p.projection.preflight,'stdin_limit');
     const report=auditStableCoreProjection(m,{components});
@@ -114,4 +115,40 @@ test('capture audit is optional, reports only aggregate metadata and never treat
     for(const secret of [rules,more,memory,'preset/main','memory/1',contextHash(sample)])
         assert.ok(!JSON.stringify(measured).includes(secret));
     assert.deepEqual({...measured,stableCore:undefined},{...ordinary,stableCore:undefined});
+});
+
+
+test('opaque gap separators allow a line-boundary split without freezing unknown text',()=>{
+    for(const separator of ['\n','\r\n','\n\n  ','\r\n\t']){
+        const text=rules+separator+opaque;
+        const messages=[s(text),u('Next')];
+        const unknown=planStableCoreProjection(messages,{components});
+        const known=planStableCoreProjection(messages,{components:[...components,candidate('state/opaque','dynamic',opaque)]});
+        const cut=rules.length+separator.indexOf('\n')+1;
+        assert.equal(unknown.status,'projected');
+        assert.equal(known.status,'projected');
+        assert.deepEqual(unknown.core,[s(text.slice(0,cut))]);
+        assert.deepEqual(unknown.mutable,[s(text.slice(cut)),u('Next')]);
+        assert.deepEqual(unknown.core,known.core);
+        assert.deepEqual(unknown.mutable,known.mutable);
+        assert.equal(unknown.coreHash,known.coreHash);
+        assert.equal(unknown.selectedStaticBytes,Buffer.byteLength(rules));
+        assert.ok(!unknown.agentSections[1].content.includes(opaque));
+        assert.equal(contextHash([s(unknown.core[0].content+unknown.mutable[0].content),u('Next')]),contextHash(messages));
+    }
+    for(const separator of ['',' ','\t','\r']){
+        const p=planStableCoreProjection([s(rules+separator+opaque),u('Next')],{components});
+        assert.equal(p.reason,'no_verified_static_prefix');
+    }
+    // A newline inside the next declared source cannot justify splitting it.
+    const next='\n'+opaque;
+    const boundary=planStableCoreProjection([s(rules+next),u('Next')],{
+        components:[...components,candidate('state/next','dynamic',next)],
+    });
+    assert.equal(boundary.reason,'no_verified_static_prefix');
+    // A newline within the approved source cannot justify cutting it either.
+    const entire=rules+'\n  ';
+    assert.equal(planStableCoreProjection([s(entire+opaque),u('Next')],{
+        components:[candidate('preset/main','static',entire)],
+    }).reason,'no_verified_static_prefix');
 });

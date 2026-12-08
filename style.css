@@ -231,3 +231,135 @@
     height: 10px;
     accent-color: var(--SmartThemeQuoteColor, #6a8dff);
 }
+
+
+/* Compact dashboard: all information is retained, but low-frequency setup
+ * and diagnostic rows are opt-in disclosures. Inherit SillyTavern's theme. */
+.st-subs-root {
+    --subs-line: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 22%, transparent);
+    --subs-surface: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 7%, transparent);
+    min-width: 0;
+}
+.st-subs-root [hidden] { display: none !important; }
+.st-subs-root .st-subs-help,
+.st-subs-root .st-subs-hint { opacity: .85; line-height: 1.5; overflow-wrap: anywhere; }
+.st-subs-root .st-subs-provider > .inline-drawer-toggle { flex-wrap: wrap; }
+.st-subs-root .st-subs-badge { white-space: normal; overflow-wrap: anywhere; }
+.st-subs-root .st-subs-status-box,
+.st-subs-root .st-subs-session-box {
+    background: var(--subs-surface);
+    border: 1px solid var(--subs-line);
+    border-radius: 8px;
+    padding: 10px;
+    font-size: .95em;
+    line-height: 1.45;
+}
+.st-subs-root .st-subs-status-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    align-items: baseline;
+    gap: 8px;
+    padding: 3px 0;
+}
+.st-subs-root .st-subs-status-row > span {
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: normal;
+}
+.st-subs-root .st-subs-status-row > span:last-child {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.st-subs-root .st-subs-disclosure {
+    margin: 8px 0 0;
+    border: 1px solid var(--subs-line);
+    border-radius: 6px;
+    padding: 0 9px;
+    min-width: 0;
+}
+.st-subs-root .st-subs-disclosure-title {
+    padding: 9px 0;
+    cursor: pointer;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+}
+.st-subs-root .st-subs-disclosure[open] { padding-bottom: 10px; }
+.st-subs-root .st-subs-disclosure[open] > summary {
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--subs-line);
+}
+.st-subs-root .st-subs-disclosure-title:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor, #6a8dff);
+    outline-offset: 3px;
+    border-radius: 3px;
+}
+.st-subs-root .st-subs-dashboard-heading {
+    margin: 12px 0 4px;
+    font-size: 1em;
+    line-height: 1.4;
+    font-weight: 700;
+}
+.st-subs-root .st-subs-session-controls > h4 { flex: 1 1 145px; margin: 0; }
+.st-subs-root .st-subs-lane-grid { display: grid; gap: 10px; margin-top: 10px; }
+.st-subs-root .st-subs-lane-card {
+    border: 1px solid var(--subs-line);
+    background: var(--subs-surface);
+    border-radius: 8px;
+    padding: 10px;
+    min-width: 0;
+}
+.st-subs-root .st-subs-lane-heading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 12px;
+}
+.st-subs-root .st-subs-lane-model { overflow-wrap: anywhere; font-size: 1.03em; }
+.st-subs-root .st-subs-lane-subtitle {
+    margin: 3px 0 8px;
+    overflow-wrap: anywhere;
+    font-size: .9em;
+    opacity: .85;
+}
+.st-subs-root .st-subs-lane-subtitle:empty { display: none; }
+.st-subs-root .st-subs-metric-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr));
+    gap: 6px;
+    margin: 8px 0;
+}
+.st-subs-root .st-subs-metric {
+    border: 1px solid var(--subs-line);
+    border-radius: 6px;
+    padding: 8px;
+    min-width: 0;
+}
+.st-subs-root .st-subs-metric-label {
+    display: block;
+    font-size: .83em;
+    opacity: .9;
+    line-height: 1.35;
+}
+.st-subs-root .st-subs-metric-value {
+    display: block;
+    margin-top: 4px;
+    font-size: 1.12em;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+}
+.st-subs-root .st-subs-context-progress { height: 9px; }
+.st-subs-root .st-subs-meter-warn { accent-color: #d9a53f; }
+.st-subs-root .st-subs-meter-err { accent-color: #d9534f; }
+.st-subs-root .st-subs-control-group { margin: 8px 0; }
+.st-subs-root .st-subs-raw-diagnostics { width: 100%; resize: vertical; font-family: monospace; }
+.st-subs-root .st-subs-quota-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+    overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+    .st-subs-root .st-subs-quota-fill { transition: none; }
+}

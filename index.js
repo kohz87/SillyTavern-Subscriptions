@@ -868,6 +868,36 @@ function row(label, valueText, tone) {
     return r;
 }
 
+// Native disclosures keep advanced information keyboard-accessible without
+// introducing extra settings or changing the request lifecycle.
+function disclosure(title, key = '', open = false) {
+    const details = el('details', 'st-subs-disclosure');
+    details.open = open;
+    if (key) details.dataset.subsDetailKey = key;
+    details.append(el('summary', 'st-subs-disclosure-title', title));
+    return details;
+}
+
+function expandedDetails(box) {
+    return new Set(Array.from(box.querySelectorAll('details[data-subs-detail-key][open]'),
+        node => node.dataset.subsDetailKey));
+}
+
+function metric(label, value) {
+    const tile = el('div', 'st-subs-metric');
+    tile.append(el('span', 'st-subs-metric-label', label), el('strong', 'st-subs-metric-value', value));
+    return tile;
+}
+
+function budgetMeter(label, value, limit, tone) {
+    const gauge = el('progress', 'st-subs-context-progress');
+    gauge.max = limit;
+    gauge.value = Math.max(0, Math.min(limit, value));
+    gauge.setAttribute('aria-label', label);
+    if (tone) gauge.classList.add('st-subs-meter-' + tone);
+    return gauge;
+}
+
 function section(title) {
     const sec = el('div', 'st-subs-status-section');
     sec.append(el('b', null, title));
@@ -982,14 +1012,26 @@ function geminiSection(c, backend) {
     return sec;
 }
 
-function renderStatus(box, status, quota, settings) {
+function renderStatus(box, status, quota, settings, expanded = expandedDetails(box)) {
     const p = status?.providers ?? {};
     const frag = document.createDocumentFragment();
     const up = !!status?.listener?.running;
     frag.append(row('Plugin', `v${status?.version ?? '?'} · panel v${UI_VERSION} · ${status?.platform ?? '?'} · node ${status?.node ?? '?'}${up ? ` · :${status.listener.port}` : ' · listener DOWN'}`, up ? 'ok' : 'err'));
-    frag.append(claudeSection(p.claude, quota, settings.claude.backend));
-    frag.append(codexSection(p.codex, quota, settings.codex.backend));
-    frag.append(geminiSection(p.gemini, settings.gemini.backend));
+    const providers = [
+        ['claude', 'Claude', () => claudeSection(p.claude, quota, settings.claude.backend)],
+        ['codex', 'Codex', () => codexSection(p.codex, quota, settings.codex.backend)],
+        ['gemini', 'Gemini', () => geminiSection(p.gemini, settings.gemini.backend)],
+    ];
+    // Show the selected provider first; still retain every provider's details.
+    providers.sort((a, b) => Number(b[0] === settings.scope) - Number(a[0] === settings.scope));
+    for (const [provider, label, render] of providers) {
+        const readiness = providerReadiness(provider, p[provider], settings[provider].backend);
+        const key = 'provider:' + provider;
+        const details = disclosure(label + ' · ' + readiness.text, key, expanded.has(key));
+        details.firstElementChild.classList.add('st-subs-tag-' + readiness.tone);
+        details.append(render());
+        frag.append(details);
+    }
     box.replaceChildren(frag);
 }
 
@@ -1108,6 +1150,97 @@ export function geminiSessionRows(session) {
     return rows;
 }
 
+/** Presentation only: reuse the existing diagnostic rows, including missing
+ * values. No estimation of native context size or cache lifetime. */
+export function geminiSessionCards(session) {
+    if (!isPlainObject(session)) return [];
+    const lanes = session.sessionPool === true && Array.isArray(session.lanes)
+        ? session.lanes.filter(lane => isPlainObject(lane) && lane.poolLane === true) : [session];
+    return lanes.map((lane, index) => {
+        const { lanes: nested, sessionPool, ...metadata } = lane;
+        const rows = geminiSessionRows(metadata);
+        if (session.sessionPool === true) rows.unshift(['Model', sessionText(lane.model)], ['Effort', sessionText(lane.effort)]);
+        const values = Object.fromEntries(rows);
+        return {
+            key: sessionText(lane.conversationId) !== 'Unavailable' ? 'lane:' + lane.conversationId : 'lane-index:' + index,
+            title: typeof lane.model === 'string' && lane.model ? lane.model : 'Native conversation',
+            state: values.State,
+            policy: values['Context policy'] ?? 'Unavailable',
+            workload: values['Last workload'] ?? 'Unavailable',
+            cache: values['Last request cache read share'] ?? 'Unavailable',
+            prompt: values['Last request prompt tokens'] ?? 'Unavailable',
+            cached: values['Last request cache read tokens'] ?? 'Unavailable',
+            uncached: values['Last request uncached prompt tokens'] ?? 'Unavailable',
+            turns: values['Completed turns'],
+            maxTurns: values['Rebuild after completed calls'],
+            action: values['Last action'],
+            reason: values['Last reason'],
+            submittedBytes: lane.submittedBytes,
+            limitBytes: lane.contextBudgetBytes,
+            rows,
+        };
+    });
+}
+
+export function renderGeminiSession(box, session, expanded = expandedDetails(box)) {
+    box.replaceChildren();
+    const cards = geminiSessionCards(session);
+    if (session?.sessionPool === true) {
+        const summary = geminiSessionRows(session).slice(0, 2);
+        for (const [label, value] of summary) box.append(row(label, value));
+    }
+    if (!cards.length) {
+        box.append(el('p', 'st-subs-help', 'No retained lanes.'));
+        return;
+    }
+    const grid = el('div', 'st-subs-lane-grid');
+    for (const card of cards) {
+        const panel = el('div', 'st-subs-lane-card');
+        const header = el('div', 'st-subs-lane-heading');
+        header.append(el('strong', 'st-subs-lane-model', card.title),
+            el('span', card.state === 'ready' ? 'st-subs-tag-ok' : null, card.state));
+        panel.append(header);
+        panel.append(el('div', 'st-subs-lane-subtitle', [card.workload, card.policy]
+            .filter(value => value !== 'Unavailable').join(' · ')));
+        const metrics = el('div', 'st-subs-metric-grid');
+        metrics.append(metric('Cache read share', card.cache), metric('Prompt tokens', card.prompt),
+            metric('Cached tokens', card.cached), metric('Uncached tokens', card.uncached));
+        panel.append(metrics);
+        panel.append(row('Completed calls', card.maxTurns === undefined ? card.turns : card.turns + ' / ' + card.maxTurns));
+        panel.append(row('Last action', card.action), row('Reason', card.reason));
+        if (Number.isSafeInteger(card.submittedBytes) && card.submittedBytes >= 0
+            && Number.isSafeInteger(card.limitBytes) && card.limitBytes > 0) {
+            panel.append(row('Submitted bytes (estimate)', sessionCount(card.submittedBytes) + ' / ' + sessionCount(card.limitBytes)));
+            panel.append(budgetMeter('Estimated cumulative submission budget', card.submittedBytes, card.limitBytes));
+        }
+        const details = disclosure('Full lane diagnostics', card.key, expanded.has(card.key));
+        for (const [label, value] of card.rows) details.append(row(label, value));
+        panel.append(details);
+        grid.append(panel);
+    }
+    box.append(grid);
+    // Keep the previous flat diagnostic format available for troubleshooting.
+    const copy = disclosure('Copy raw session diagnostics', 'session-copy', expanded.has('session-copy'));
+    const raw = el('textarea', 'text_pole st-subs-raw-diagnostics');
+    raw.readOnly = true;
+    raw.rows = 6;
+    raw.value = geminiSessionRows(session).map(([label, value]) => label + ': ' + value).join('\n');
+    raw.setAttribute('aria-label', 'Raw session diagnostics');
+    const button = makeButton('st-subs-session-button', 'Copy diagnostics', 'Copy current session diagnostics');
+    button.addEventListener('click', async () => {
+        try {
+            await globalThis.navigator.clipboard.writeText(raw.value);
+            globalThis.toastr?.success?.('Copied session diagnostics.', 'Subscriptions');
+        } catch {
+            raw.focus();
+            raw.select();
+            globalThis.toastr?.info?.('Diagnostics selected. Use Copy to copy the text.', 'Subscriptions');
+        }
+    });
+    copy.append(raw, button);
+    box.append(copy);
+}
+
 // Context preview is opt-in, same-origin and narrative-only. Never send a
 // user's prompt to the standalone listener as a diagnostic fallback.
 export const GEMINI_BUDGET_PREVIEW_MAX_BYTES = 1024 * 1024;
@@ -1216,19 +1349,30 @@ export function geminiBudgetRows(budget, deltaBytes=null) {
     ];
 }
 
-function renderGeminiBudgetPreview(box,budget,trend) {
+export function renderGeminiBudgetPreview(box,budget,trend,expanded=expandedDetails(box)) {
     const measured=geminiBudgetMeasurement(budget);
     if(!measured){box.textContent='Context preview unavailable.';return;}
     box.replaceChildren();
     const tone=measured.severity==='normal'?'ok':measured.severity==='blocked'?'err':'warn';
     box.append(row('Pre-submit preview',measured.severity.toUpperCase()+' · '+measured.percent.toFixed(1)+'%',tone));
-    const gauge=document.createElement('progress');
-    gauge.className='st-subs-context-progress';
-    gauge.max=measured.limit;
-    gauge.value=Math.min(measured.limit,measured.bytes);
-    gauge.setAttribute('aria-label','Projected Shared input budget');
-    box.append(gauge);
-    for(const [label,value] of geminiBudgetRows(budget,trend?.deltaBytes))box.append(row(label,value));
+    box.append(budgetMeter('Projected Shared input budget',measured.bytes,measured.limit,tone));
+    const rows=geminiBudgetRows(budget,trend?.deltaBytes);
+    const values=Object.fromEntries(rows);
+    const metrics=el('div','st-subs-metric-grid');
+    const headroom=measured.headroom>=0?'Remaining input headroom':'Over input guard';
+    metrics.append(metric(budget.partitionedProjection?'Partitioned stdin':'Shared input',rows[0][1]),
+        metric(headroom,values[headroom]));
+    box.append(metrics);
+    box.append(row('Change from previous preview',values['Change from previous preview']));
+    if(budget.partitionedProjection){
+        box.append(row('Immutable agent size',values['Immutable agent size']),
+            row('Combined agent + stdin',values['Combined agent + stdin']),
+            row('Partitioned preflight',values['Partitioned preflight'],
+                budget.partitionedProjection.preflight==='accepted'?'ok':'err'));
+    }
+    const details=disclosure('Full prompt breakdown','budget-details',expanded.has('budget-details'));
+    for(const [label,value] of rows)details.append(row(label,value));
+    box.append(details);
 }
 
 // MemoryBooks 9.5.0 (31c10e7) interoperability. Only inspect the
@@ -1594,13 +1738,14 @@ function boot() {
             ? memoryPressureMessageSnapshot(request.body.messages):null;
         const stillCurrent=()=>!disposed&&gen===budgetGen
             &&geminiBudgetScopeKey(getSettings(),currentGeminiContext())===scopeKey;
+        const expanded = expandedDetails(box);
         box.textContent='Measuring assembled narrative input…';
         box.setAttribute('aria-busy','true');
         try {
             const budget=await fetchGeminiBudgetPreview(request,{sameOriginHeaders:current.getRequestHeaders?.()});
             if(!stillCurrent())return;
             const trend=geminiBudgetTrend(lastBudgetPreview,budget,request.key);
-            renderGeminiBudgetPreview(box,budget,trend);
+            renderGeminiBudgetPreview(box,budget,trend,expanded);
             lastBudgetPreview=trend;
             // Do not await the optional book read in the generation path.
             // The current prompt is used only for this ephemeral match.
@@ -1686,6 +1831,7 @@ function boot() {
             box.textContent = 'A reliable saved chat identity is unavailable. Requests stay stateless. Open a character or group chat; if the problem persists, save the chat and reload.';
             return;
         }
+        const expanded = expandedDetails(box);
         box.textContent = 'Checking this chat’s native session…';
         box.setAttribute('aria-busy', 'true');
         try {
@@ -1696,7 +1842,7 @@ function boot() {
                 box.textContent = 'No retained native session for this chat. The next supported request will start one.';
                 return;
             }
-            for (const [label, value] of geminiSessionRows(result.session)) box.append(row(label, value));
+            renderGeminiSession(box, result.session, expanded);
         } catch (err) {
             if (gen !== sessionGen || disposed || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
             box.textContent = `Session details unavailable: ${errorText(err)}`;
@@ -1821,6 +1967,7 @@ function boot() {
         const query = deep ? '?deep=1' : '';
         setRefreshBusy(true);
         box.setAttribute('aria-busy', 'true');
+        const expanded = expandedDetails(box);
         box.textContent = deep ? 'Checking (including Codex account and rate limits)…' : 'Checking…';
         try {
             const [status, quota] = await Promise.all([
@@ -1830,7 +1977,7 @@ function boot() {
             if (gen !== statusGen || disposed) return; // a newer refresh owns the box
             lastStatus = status;
             lastQuota = quota;
-            renderStatus(box, status, quota, getSettings());
+            renderStatus(box, status, quota, getSettings(), expanded);
             renderBadges(getSettings());
         } catch (err) {
             if (gen !== statusGen || disposed) return;
@@ -1889,17 +2036,16 @@ function boot() {
         // Connect + scope
         const connectBtn = makeButton('st-subs-connect', 'Connect');
         connectBtn.addEventListener('click', () => connect(getSettings()));
-        content.append(connectBtn);
-
         const [scopeLabel, scopeSelect] = makeSelectRow('Connect to', 'stSubsScope', SCOPES, settings.scope, (v) => {
             settings.scope = oneOf(SCOPES, v, 'all');
             saveSettingsDebounced();
             endpointPreview.textContent = `Endpoint: ${endpointFor(settings)}`;
         }, { all: 'All subscriptions (one model list)', claude: 'Claude only', codex: 'Codex / ChatGPT only', gemini: 'Gemini / Antigravity only' });
-        content.append(scopeLabel, scopeSelect);
+        content.append(scopeLabel, scopeSelect, connectBtn);
         const endpointPreview = makeHelp(`Endpoint: ${endpointFor(settings)}`);
         content.append(endpointPreview);
-        content.append(makeHelp(
+        const connectionDetails = disclosure('Connection options & help');
+        connectionDetails.append(makeHelp(
             'One click does the whole setup: switches the API to Chat Completion → Custom (OpenAI-compatible), fills in the ' +
             'endpoint and connects. No API key is needed, and Connect never changes SillyTavern\'s Custom API key field. Then ' +
             'pick any model from the normal model dropdown — claude-* goes to your Claude subscription, gpt-* to ChatGPT/Codex, ' +
@@ -1927,16 +2073,18 @@ function boot() {
             saveSettingsDebounced();
             endpointPreview.textContent = `Endpoint: ${endpointFor(settings)}`;
         });
-        content.append(endpointLabel, endpointInput, endpointHelp);
+        connectionDetails.append(endpointLabel, endpointInput, endpointHelp);
 
         content.append(makeCheckboxRow('Enabled (inject these settings into requests to the proxy)', 'stSubsEnabled', settings.enabled, (v) => { settings.enabled = v; invalidateBudgetPreview(); saveSettingsDebounced(); if (sessionInspected) void refreshGeminiSession(); }));
-        content.append(makeCheckboxRow('Show reasoning (collapsible thinking box, all providers)', 'stSubsShowReasoning', settings.showReasoning, (v) => { settings.showReasoning = v; saveSettingsDebounced(); }));
-        content.append(makeHelp(
+        connectionDetails.append(makeCheckboxRow('Show reasoning (collapsible thinking box, all providers)', 'stSubsShowReasoning', settings.showReasoning, (v) => { settings.showReasoning = v; saveSettingsDebounced(); }));
+        connectionDetails.append(makeHelp(
             'Display toggle only — it does not change whether a model thinks. ON: thinking summaries stream into SillyTavern\'s ' +
             'collapsible reasoning box. SillyTavern also needs "Request model reasoning" turned on (AI Response Configuration); ' +
             'while that is off, no thinking is streamed at all. Claude and Codex stream summaries; Antigravity\'s CLI never ' +
             'exposes Gemini\'s thoughts.',
         ));
+
+        content.append(connectionDetails);
 
         const onBackendChange = () => { saveSettingsDebounced(); rerender(); };
 
@@ -2028,9 +2176,15 @@ function boot() {
         // ── Gemini ──
         const gemini = makeDrawer(content, 'Gemini — Google Antigravity', 'gemini');
         {
-            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); invalidateBudgetPreview(); onBackendChange(); if (sessionInspected) void refreshGeminiSession(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
-            gemini.append(l, s);
-            gemini.append(makeHelp(
+            const config = disclosure('Gemini configuration');
+            const configTitle = config.firstElementChild;
+            const limits = disclosure('Session limits');
+            const profile = disclosure('Auxiliary Connection Manager setup');
+            const monitoring = disclosure('Monitoring options');
+            const guidance = disclosure('How these settings work');
+            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); invalidateBudgetPreview(); updateSessionControls(); onBackendChange(); if (sessionInspected) void refreshGeminiSession(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
+            config.append(l, s, makeHelp('Subscription uses the Google sign-in. Auto may use a configured paid relay/key; API is pay per token.'));
+            guidance.append(makeHelp(
                 'Subscription runs agy on your Google sign-in. If agy\'s own settings.json routes it to a Gemini API key or a ' +
                 'relay (modelProvider / GOOGLE_GEMINI_BASE_URL), Subscription refuses the request — choose Auto (runs agy as ' +
                 'configured) or API to allow that. Each agy turn runs a plugin-owned, tool-less agent: your GEMINI.md, skills, ' +
@@ -2040,14 +2194,17 @@ function boot() {
                 'ST_SUBSCRIPTIONS_GEMINI_BASE_URL is set.',
             ));
             const [el2, es] = makeSelectRow('Reasoning effort', 'stSubsGeminiEffort', GEMINI_EFFORTS, settings.gemini.effort, (v) => { settings.gemini.effort = oneOf(GEMINI_EFFORTS, v, 'auto'); invalidateBudgetPreview(); saveSettingsDebounced(); }, { auto: 'Auto (from the model name, e.g. …-high)', low: 'Low (fastest)', medium: 'Medium', high: 'High (deepest)' });
-            gemini.append(el2, es);
-            gemini.append(makeHelp('Antigravity encodes effort in the model id (gemini-3.8-flash-high). Setting it here overrides that suffix where the model offers the level — Gemini 3.1 Pro has High and Low only; an unavailable level is rejected with the list of real ones.'));
+            config.append(el2, es);
+            guidance.append(makeHelp('Antigravity encodes effort in the model id (gemini-3.8-flash-high). Setting it here overrides that suffix where the model offers the level — Gemini 3.1 Pro has High and Low only; an unavailable level is rejected with the list of real ones.'));
 
-            gemini.append(makeCheckboxRow('Preserve exact canonical context (API only)', 'stSubsGeminiCanonicalContext', settings.gemini.canonicalContext === true, (v) => {
+            const canonicalControls = el('div', 'st-subs-control-group');
+            canonicalControls.append(makeCheckboxRow('Preserve exact canonical context (API only)', 'stSubsGeminiCanonicalContext', settings.gemini.canonicalContext === true, (v) => {
                 settings.gemini.canonicalContext = v;
                 saveSettingsDebounced();
             }));
-            gemini.append(makeHelp('Applies only when Backend is explicitly API key only. Sends the entire current ordered message array without local pruning or filtering, never accumulates previous snapshots, and relies on provider caching. Does not select an API backend, alter billing, or raise the Antigravity CLI limit.'));
+            canonicalControls.append(makeHelp('Applies only when Backend is explicitly API key only. Sends the entire current ordered message array without local pruning or filtering, never accumulates previous snapshots, and relies on provider caching. Does not select an API backend, alter billing, or raise the Antigravity CLI limit.'));
+
+            config.append(canonicalControls);
 
             const [sessionLabel, sessionSelect] = makeSelectRow('Native chat sessions', 'stSubsGeminiSessionMode', GEMINI_SESSION_MODES, settings.gemini.sessionMode, (v) => {
                 settings.gemini.sessionMode = oneOf(GEMINI_SESSION_MODES, v, 'stateless');
@@ -2056,13 +2213,13 @@ function boot() {
                 saveSettingsDebounced();
                 void refreshGeminiSession();
             }, { stateless: 'Off (fresh conversation per request) — default', adaptive: 'Adaptive (resume compatible turns; rebuild when context changes)', persistent: 'Persistent (reject incompatible context until reset)', shared: 'Shared (experimental: chat and opted-in extension tasks)' });
-            gemini.append(sessionLabel, sessionSelect);
-            gemini.append(makeHelp(
+            config.append(sessionLabel, sessionSelect);
+            guidance.append(makeHelp(
                 'Adaptive reuses this chat’s native Antigravity conversation when the previous context still matches; edits, swipes, ' +
                 'changed prompts or trimmed history can require a fresh conversation. Persistent stops on an incompatible change, ' +
                 'so reset the session when you want to rebuild it. Cache reuse is controlled by Antigravity and is not guaranteed.',
             ));
-            gemini.append(makeHelp(
+            guidance.append(makeHelp(
                 'Each saved character or group chat has its own session. Continue, impersonation and quiet/background generations ' +
                 'stay stateless unless the caller explicitly supplies session settings. Shared mode lets auxiliary Connection Manager ' +
                 'profiles join the current chat using the opt-in preset snippet below.',
@@ -2086,10 +2243,10 @@ function boot() {
                 settings.gemini[settings.gemini.sessionMode === 'shared' ? 'sharedTtlMinutes' : 'sessionTtlMinutes'] = value;
                 saveSettingsDebounced();
             });
-            gemini.append(ttlLabel, ttlInput, makeHelp('1–10,080 minutes. Shared defaults to 30; Adaptive/Persistent retain their separate setting (default 360). Each completed call refreshes the idle timeout. This is the plugin’s mapping lifetime, not Antigravity’s cache lifetime, and does not delete CLI history.'));
+            limits.append(ttlLabel, ttlInput, makeHelp('1–10,080 minutes. Shared defaults to 30; Adaptive/Persistent retain their separate setting (default 360). Each completed call refreshes the idle timeout. This is the plugin’s mapping lifetime, not Antigravity’s cache lifetime, and does not delete CLI history.'));
 
             const sharedControls = el('div', 'st-subs-shared-controls');
-            sharedControls.append(makeHelp(
+            guidance.append(makeHelp(
                 'Shared sends the complete current request into a retained native conversation, even when assembled prompts change. ' +
                 'Requests in that chat/epoch run one at a time, including pooled lanes. Earlier prompts and auxiliary replies remain in native history; ' +
                 'current snapshots cannot erase them. Explicit edits, deletions, swipes and regeneration start a fresh conversation. ' +
@@ -2103,7 +2260,7 @@ function boot() {
                 saveSettingsDebounced();
                 void refreshGeminiSession();
             }));
-            sharedControls.append(makeHelp('Opt-in: keep one independent Snapshot session per compatible runtime within this saved chat. Compatible chat and auxiliary tasks share a lane. Other models, efforts and runtime settings get separate lanes. The existing single-conversation Shared mode remains available. Switching strategies does not migrate old sessions; reset the chat to start fresh.'));
+            guidance.append(makeHelp('Opt-in: keep one independent Snapshot session per compatible runtime within this saved chat. Compatible chat and auxiliary tasks share a lane. Other models, efforts and runtime settings get separate lanes. The existing single-conversation Shared mode remains available. Switching strategies does not migrate old sessions; reset the chat to start fresh.'));
             const exactNarrativeControl = makeCheckboxRow('Verified narrative append (experimental)', 'stSubsGeminiExactNarrative', settings.gemini.exactNarrative === true, (v) => {
                 settings.gemini.exactNarrative = v;
                 if (v) settings.gemini.partitionedSnapshot = false;
@@ -2112,7 +2269,9 @@ function boot() {
                 saveSettingsDebounced();
                 void refreshGeminiSession();
             });
-            sharedControls.append(exactNarrativeControl, makeHelp('Requires Shared Pool. Main chat gets a separate exact-history lane. Only an unchanged complete prefix, verified previous reply and one new plain text user message can resume. Edited, hidden or moved prompts rebuild; auxiliary lanes remain Snapshot. The complete current prompt must still fit the existing 180 KB guard. This may reduce repeated bytes on compatible turns, but frequent dynamic state changes can reduce cache reuse.'));
+            const exactGroup = el('div', 'st-subs-control-group');
+            exactGroup.append(exactNarrativeControl, makeHelp('Requires Shared Pool. Main chat gets a separate exact-history lane. Only an unchanged complete prefix, verified previous reply and one new plain text user message can resume. Edited, hidden or moved prompts rebuild; auxiliary lanes remain Snapshot. The complete current prompt must still fit the existing 180 KB guard. This may reduce repeated bytes on compatible turns, but frequent dynamic state changes can reduce cache reuse.'));
+            sharedControls.append(exactGroup);
             const partitionedSnapshotControl = makeCheckboxRow('Partitioned Snapshot narrative (experimental)', 'stSubsGeminiPartitionedSnapshot', settings.gemini.partitionedSnapshot === true, (v) => {
                 settings.gemini.partitionedSnapshot = v;
                 updateSessionControls();
@@ -2120,7 +2279,9 @@ function boot() {
                 saveSettingsDebounced();
                 void refreshGeminiSession();
             });
-            sharedControls.append(partitionedSnapshotControl, makeHelp('Subscription-only Shared Pool, mutually exclusive with Verified Append. Moves the original leading system block into an immutable private session agent. Later instructions, all history and the current message stay in the stdin snapshot. Any leading change rebuilds the narrative agent. Existing stdin and combined guards still apply. Custom-agent placement changes the provider representation; live narrative equivalence is not guaranteed. The MemoryBooks pressure handoff applies only to ordinary snapshots.'));
+            const partitionGroup = el('div', 'st-subs-control-group');
+            partitionGroup.append(partitionedSnapshotControl, makeHelp('Subscription-only Shared Pool, mutually exclusive with Verified Append. Moves the original leading system block into an immutable private session agent. Later instructions, all history and the current message stay in the stdin snapshot. Any leading change rebuilds the narrative agent. Existing stdin and combined guards still apply. Custom-agent placement changes the provider representation; live narrative equivalence is not guaranteed. The MemoryBooks pressure handoff applies only to ordinary snapshots.'));
+            sharedControls.append(partitionGroup);
             const maxTurnsLabel = el('label', 'st-subs-label', 'Shared calls before rebuilding');
             maxTurnsLabel.htmlFor = 'stSubsGeminiSharedMaxTurns';
             const maxTurnsInput = document.createElement('input');
@@ -2140,9 +2301,10 @@ function boot() {
                 settings.gemini.sharedMaxTurns = value;
                 saveSettingsDebounced();
             });
-            sharedControls.append(maxTurnsLabel, maxTurnsInput, makeHelp('2–200 completed calls per session (per lane with pooling); default 32, counting compatible chat and extension requests together. The session also rebuilds before estimated submitted content exceeds 720,000 bytes. This bounds accumulated history; it is not a measurement of native context or cache size.'));
-            sharedControls.append(el('b', null, 'Join an auxiliary Connection Manager profile'));
-            sharedControls.append(makeHelp(
+            const sharedLimits = el('div', 'st-subs-control-group');
+            sharedLimits.append(maxTurnsLabel, maxTurnsInput, makeHelp('2–200 completed calls per session (per lane with pooling); default 32, counting compatible chat and extension requests together. The session also rebuilds before estimated submitted content exceeds 720,000 bytes. This bounds accumulated history; it is not a measurement of native context or cache size.'));
+            limits.append(sharedLimits);
+            profile.append(makeHelp(
                 'Use the same Subscriptions endpoint. With pooling enabled, different Gemini models and runtime settings get independent sessions; otherwise use the same model and effort. The compatibility bridge also supports a preset saved under another API source. In the auxiliary profile’s saved Chat Completion ' +
                 'preset, add this to Custom API → Include Body, save the preset, and select it in that profile. ' +
                 'The extension must include the preset when making requests (the Connection Manager default). ' +
@@ -2168,48 +2330,60 @@ function boot() {
                     toast?.info?.('The snippet is selected. Copy it and paste into the auxiliary profile’s saved preset Include Body.', 'Subscriptions');
                 }
             });
-            sharedControls.append(profileBody, copyProfile);
-            if (!disposeSharedProfileBridge) sharedControls.append(makeHelp('The Shared profile compatibility bridge is unavailable on this SillyTavern version. Check the auxiliary request actually includes expanded session settings; main chat Shared mode is still available.'));
-            if (!disposeSharedMacro && !disposeSharedProfileBridge) sharedControls.append(makeHelp('The Shared profile macro could not be registered. Update SillyTavern before using the auxiliary snippet.'));
-            gemini.append(sharedControls);
+            profile.append(profileBody, copyProfile);
+            if (!disposeSharedProfileBridge) profile.append(makeHelp('The Shared profile compatibility bridge is unavailable on this SillyTavern version. Check the auxiliary request actually includes expanded session settings; main chat Shared mode is still available.'));
+            if (!disposeSharedMacro && !disposeSharedProfileBridge) profile.append(makeHelp('The Shared profile macro could not be registered. Update SillyTavern before using the auxiliary snippet.'));
+            config.append(sharedControls, limits, profile, monitoring, guidance);
             function updateSessionControls() {
                 const shared = settings.gemini.sessionMode === 'shared';
                 sharedControls.hidden = !shared;
-                exactNarrativeControl.hidden = !settings.gemini.sharedPool
+                sharedLimits.hidden = !shared;
+                profile.hidden = !shared;
+                limits.hidden = settings.gemini.sessionMode === 'stateless' || settings.gemini.backend === 'api';
+                canonicalControls.hidden = settings.gemini.backend !== 'api';
+                exactGroup.hidden = !settings.gemini.sharedPool
                     || (settings.gemini.backend === 'subscription' && settings.gemini.partitionedSnapshot === true);
-                partitionedSnapshotControl.hidden = !settings.gemini.sharedPool || settings.gemini.exactNarrative === true
+                partitionGroup.hidden = !settings.gemini.sharedPool || settings.gemini.exactNarrative === true
                     || settings.gemini.backend !== 'subscription';
+                const g = settings.gemini;
+                const strategy = g.backend === 'api' ? 'API' : shared && g.sharedPool
+                    ? (g.backend === 'subscription' && g.partitionedSnapshot ? 'Partitioned pool' : g.exactNarrative ? 'Verified append pool' : 'Shared pool')
+                    : g.sessionMode;
+                configTitle.textContent = 'Gemini configuration · ' + BACKEND_SHORT[g.backend] + ' / ' + strategy;
                 ttlInput.value = String(shared ? settings.gemini.sharedTtlMinutes : settings.gemini.sessionTtlMinutes);
                 ttlLabel.textContent = shared ? 'Shared idle session retention (minutes)' : 'Idle session retention (minutes)';
                 ttlInput.classList.remove('st-subs-invalid');
                 ttlInput.setAttribute('aria-invalid', 'false');
             }
             updateSessionControls();
-            gemini.append(makeCheckboxRow('Enable session diagnostics (metadata only)', 'stSubsGeminiDiagnostics', settings.gemini.diagnostics, (v) => {
+            monitoring.append(makeCheckboxRow('Enable session diagnostics (metadata only)', 'stSubsGeminiDiagnostics', settings.gemini.diagnostics, (v) => {
                 settings.gemini.diagnostics = v;
                 saveSettingsDebounced();
             }));
 
-            gemini.append(makeCheckboxRow('Preview Shared narrative context budget', 'stSubsGeminiContextMonitor', settings.gemini.contextMonitor, (v) => {
+            monitoring.append(makeCheckboxRow('Preview Shared narrative context budget', 'stSubsGeminiContextMonitor', settings.gemini.contextMonitor, (v) => {
                 settings.gemini.contextMonitor=v;
                 invalidateBudgetPreview(v?'Awaiting the next supported narrative request.':'Context preview is off.');
                 saveSettingsDebounced();
             }));
-            gemini.append(makeHelp('Opt-in, zero model calls. Before a normal Shared narrative request, measure its assembled browser messages on this SillyTavern server using the same folding rules as the backend. Adds one same-origin POST (up to a two-second timeout); no standalone fallback, saved prompt, or generation changes. The final backend request may differ. Warnings do not block generation.'));
-            gemini.append(makeCheckboxRow('Check MemoryBooks consolidation under context pressure', 'stSubsGeminiMemoryPressure', settings.gemini.memoryPressure, (v) => {
+            monitoring.append(makeHelp('Opt-in, zero model calls. Before a normal Shared narrative request, measure its assembled browser messages on this SillyTavern server using the same folding rules as the backend. Adds one same-origin POST (up to a two-second timeout); no standalone fallback, saved prompt, or generation changes. The final backend request may differ. Warnings do not block generation.'));
+            monitoring.append(makeCheckboxRow('Check MemoryBooks consolidation under context pressure', 'stSubsGeminiMemoryPressure', settings.gemini.memoryPressure, (v) => {
                 settings.gemini.memoryPressure=v;
                 invalidateBudgetPreview('Awaiting the next supported narrative request.');
                 saveSettingsDebounced();
             }));
-            gemini.append(makeHelp('Requires the context preview. At 80% or above (or blocked), inspect the automatic single-character chat-bound Memory Book via the same-origin read-only world-info endpoint. No extra model call, prompt mutation, automatic consolidation, or memory write. Group, manual and narrator-cast books are not inferred.'));
+            monitoring.append(makeHelp('Requires the context preview. At 80% or above (or blocked), inspect the automatic single-character chat-bound Memory Book via the same-origin read-only world-info endpoint. No extra model call, prompt mutation, automatic consolidation, or memory write. Group, manual and narrator-cast books are not inferred.'));
             const budgetBox=el('div','st-subs-session-box',settings.gemini.contextMonitor?'Awaiting the next supported narrative request.':'Context preview is off.');
             budgetBox.id='st_subs_gemini_context_budget';
             budgetBox.setAttribute('aria-live','polite');
-            gemini.append(el('b',null,'Shared narrative input budget'),budgetBox);
-            gemini.append(makeHelp('Last measured preview, not a live counter while editing. Changes compare consecutive previews for the same chat, epoch, and model in this tab. Cached tokens and submitted session bytes appear separately below. Neither is the 180 KB single-message budget.'));
+            gemini.append(el('h4','st-subs-dashboard-heading','Narrative input budget'),budgetBox);
+            const budgetHelp = disclosure('About the input budget');
+            budgetHelp.append(makeHelp('Last measured preview, not a live counter while editing. Changes compare consecutive previews for the same chat, epoch, and model in this tab. Cached tokens and submitted session bytes appear separately below. Neither is the 180 KB single-message budget.'));
+
+            gemini.append(budgetHelp);
 
             const sessionHeader = el('div', 'st-subs-session-controls');
-            sessionHeader.append(el('b', null, 'Current chat session'));
+            sessionHeader.append(el('h4', 'st-subs-dashboard-heading', 'Current chat sessions'));
             const sessionRefresh = makeButton('st-subs-session-button', 'Refresh', 'Refresh the current Gemini session');
             sessionRefresh.addEventListener('click', () => { void refreshGeminiSession(); });
             const sessionReset = makeButton('st-subs-session-button', 'Reset session', 'Reset all native session lanes for the current chat');
@@ -2220,7 +2394,9 @@ function boot() {
             const sessionBox = el('div', 'st-subs-session-box', 'Refresh to inspect this chat’s native conversation, usage counters and last routing decision.');
             sessionBox.id = 'st_subs_gemini_session';
             sessionBox.setAttribute('aria-live', 'polite');
-            gemini.append(sessionHeader, sessionBox, makeHelp('Only session metadata is shown here. Missing usage is marked Unavailable; zero cache reads means a reported zero. CLI totals and last-request usage can use different accounting scopes. Use the native conversation ID to find its history in Antigravity or agy-lens.'));
+            const sessionHelp = disclosure('About session telemetry');
+            sessionHelp.append(makeHelp('Only session metadata is shown here. Missing usage is marked Unavailable; zero cache reads means a reported zero. CLI totals and last-request usage can use different accounting scopes. Use the native conversation ID to find its history in Antigravity or agy-lens.'));
+            gemini.append(sessionHeader, sessionBox, sessionHelp, config);
             gemini.previousElementSibling?.addEventListener('click', () => { if (!sessionInspected) void refreshGeminiSession(); });
         }
 

@@ -19,9 +19,12 @@ const options=(input,extra={})=>({identity,mode:'shared',fingerprint:'runtime',r
 async function turn(manager,input,extra={}){
     return manager.withSession(options(input,extra),async lease=>{
         const plan=lease.partitionedSnapshot;
-        lease.commit({conversationId:lease.conversationId??'native-'+lease.agentName,agentHash:partitionedAgentHash(plan,lease.agentName),
+        // A new lease has no provider conversation ID until commit. Keep
+        // the incoming ID separate from the ID returned by the fake provider.
+        const committedConversationId=lease.conversationId??'native-'+lease.agentName;
+        lease.commit({conversationId:committedConversationId,agentHash:partitionedAgentHash(plan,lease.agentName),
             responseText:'Reply',lastStepIndex:(lease.previousStepIndex??-1)+1});
-        return lease;
+        return {...lease,committedConversationId};
     });
 }
 test('stable core retains only the exact configured prefix and renders the complete mutable remainder',()=>{
@@ -53,15 +56,24 @@ test('runtime variant is isolated, resumes across mutable edits, and persists ha
     const directory=fixture(t),manager=new GeminiSessionManager({directory});
     const before=await turn(manager,messages('lore 1'),{stableCoreComponents:null});
     const first=await turn(manager,messages('lore 1'));
+    assert.equal(before.action,'new');
     assert.equal(first.action,'new');
-    assert.notEqual(first.conversationId,before.conversationId);
+    assert.equal(before.conversationId,null);
+    assert.equal(first.conversationId,null);
+    assert.notEqual(first.committedConversationId,before.committedConversationId);
+    const lanes=manager.inspect(identity).lanes;
+    assert.equal(lanes.length,2);
+    assert.equal(lanes.find(l=>l.partitionVariant!=='stable-core').conversationId,before.committedConversationId);
+    assert.equal(lanes.find(l=>l.partitionVariant==='stable-core').conversationId,first.committedConversationId);
     const restarted=new GeminiSessionManager({directory});
     const next=await turn(restarted,messages('lore 2',[a('consolidated history')]));
     assert.equal(next.action,'resume');
     assert.equal(next.reason,'stable_core_snapshot');
-    assert.equal(next.conversationId,first.conversationId);
+    assert.equal(next.conversationId,first.committedConversationId);
+    assert.equal(next.committedConversationId,first.committedConversationId);
     assert.equal(next.partitionVariant,'stable-core');
     const lane=restarted.inspect(identity).lanes.find(l=>l.partitionVariant==='stable-core');
+    assert.equal(lane.conversationId,first.committedConversationId);
     assert.equal(lane.submittedBytes,first.submittedRequestBytes+5+next.submittedRequestBytes+5);
     for(const file of readdirSync(directory))assert.ok(!readFileSync(join(directory,file),'utf8').includes(fixed));
 });

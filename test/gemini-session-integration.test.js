@@ -725,3 +725,99 @@ test('opt-in pooled verified narrative uses only a compatible new user turn and 
     assert.equal(lane().state,'invalid');
     assert.equal(lane().lastReason,'native_checkpoint_observed');
 });
+
+
+test('restarted Shared Pool rebuilds only its missing agent lane before provider work', async () => {
+    const manager = isolatedRegistry();
+    const identity = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0',
+        sessionMode: 'shared', sessionPool: true };
+    const settings = settingsFor(identity, { sessionMode: 'shared', sessionPool: true });
+    configure();
+    assert.equal((await chat(INITIAL_MESSAGES, settings)).res.statusCode, 200);
+    const before = manager.inspect(identity).lanes[0];
+    const siblingIdentity = { ...identity, workload: 'extension' };
+    configure({ response: 'Extraction result.' });
+    assert.equal((await chat([{ role: 'user', content: 'Extract names.' }],
+        settingsFor(siblingIdentity, { sessionMode: 'shared', sessionPool: true }),
+        { model: 'gemini-3.8-flash-low' })).res.statusCode, 200);
+    const sibling = manager.inspect(identity).lanes.find(l => l.conversationId !== before.conversationId);
+    assert.ok(sibling);
+    rmSync(join(chatWorkspace(), '.agents', 'agents', before.agentName, 'agent.md'));
+    const restarted = new GeminiSessionManager({ directory: manager.directory });
+    __setGeminiSessionManagerForTests(restarted);
+    const next = [...INITIAL_MESSAGES, { role: 'assistant', content: REPLIES[0] },
+        { role: 'user', content: 'Continue after restart.' }];
+    const count = runs().length;
+    configure();
+    const result = await chat(next, settings);
+    assert.equal(result.res.statusCode, 200);
+    assert.equal(runs().length, count + 1, 'no failed resume or extra inference');
+    const run = runs().at(-1);
+    assert.ok(!run.args.includes('--conversation'));
+    assert.match(run.prompt, /Stay in character/);
+    assert.match(run.prompt, /First reply/);
+    assert.match(run.prompt, /Continue after restart/);
+    const lanes = restarted.inspect(identity).lanes;
+    const after = lanes.find(l => l.model === before.model);
+    assert.notEqual(after.conversationId, before.conversationId);
+    assert.equal(after.lastReason, 'session_agent_missing_or_changed');
+    assert.equal(after.turnCount, 1);
+    assert.equal(lanes.find(l => l.conversationId === sibling.conversationId).turnCount, sibling.turnCount);
+});
+
+test('verified narrative result-only success without fresh DONE generation is delivered but cannot authorize reuse', async () => {
+    const manager = isolatedRegistry();
+    const identity = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0',
+        sessionMode: 'shared', sessionPool: true };
+    const settings = settingsFor(identity, { sessionMode: 'shared', sessionPool: true, exactNarrative: true });
+    configure();
+    assert.equal((await chat(INITIAL_MESSAGES, settings)).res.statusCode, 200);
+    const before = manager.inspect(identity).lanes[0];
+    const next = [...INITIAL_MESSAGES, { role: 'assistant', content: REPLIES[0] },
+        { role: 'user', content: 'Continue.' }];
+    configure({ turn: 1, resultOnly: true, replay: true });
+    const second = await chat(next, settings);
+    assert.equal(second.res.statusCode, 200);
+    assert.equal(second.writer.text, REPLIES[1]);
+    assert.equal(manager.inspect(identity).lanes[0].state, 'invalid');
+    assert.equal(manager.inspect(identity).lanes[0].lastReason, 'native_step_unverified');
+    configure();
+    const third = await chat([...next, { role: 'assistant', content: REPLIES[1] },
+        { role: 'user', content: 'Rebuild.' }], settings);
+    assert.equal(third.res.statusCode, 200);
+    assert.notEqual(manager.inspect(identity).lanes[0].conversationId, before.conversationId);
+    assert.ok(!runs().at(-1).args.includes('--conversation'));
+});
+
+
+test('verified narrative rebuild with a modified agent never sends only the compatible suffix', async () => {
+    const manager = isolatedRegistry();
+    const identity = { sessionId: randomUUID(), workload: 'narrative', sessionEpoch: '0',
+        sessionMode: 'shared', sessionPool: true };
+    const settings = settingsFor(identity, { sessionMode: 'shared', sessionPool: true, exactNarrative: true });
+    configure();
+    assert.equal((await chat(INITIAL_MESSAGES, settings)).res.statusCode, 200);
+    const before = manager.inspect(identity).lanes[0];
+    const agentFile = join(chatWorkspace(), '.agents', 'agents', before.agentName, 'agent.md');
+    writeFileSync(agentFile, 'Modified immutable agent.');
+    const next = [...INITIAL_MESSAGES, { role: 'assistant', content: REPLIES[0] },
+        { role: 'user', content: 'Fresh complete request.' }];
+    configure();
+    const count = runs().length;
+    const out = await chat(next, settings);
+    assert.equal(out.res.statusCode, 200);
+    assert.equal(runs().length, count + 1);
+    const run = runs().at(-1);
+    assert.ok(!run.args.includes('--conversation'));
+    assert.match(run.prompt, /Stay in character/);
+    assert.match(run.prompt, /First reply/);
+    assert.match(run.prompt, /Fresh complete request/);
+    assert.doesNotMatch(run.prompt, /Earlier auxiliary tasks and outputs/);
+    assert.equal(readFileSync(agentFile, 'utf8'), 'Modified immutable agent.');
+    const after = manager.inspect(identity).lanes[0];
+    assert.notEqual(after.agentName, before.agentName);
+    assert.notEqual(after.conversationId, before.conversationId);
+    assert.equal(after.lastReason, 'session_agent_missing_or_changed');
+    assert.equal(after.turnCount, 1);
+    assert.ok(after.submittedBytes > Buffer.byteLength(next.at(-1).content, 'utf8'));
+});

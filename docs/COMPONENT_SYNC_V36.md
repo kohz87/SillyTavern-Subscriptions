@@ -83,3 +83,43 @@ are unchanged. Do not raise limits based on a successful local patch.
 ```bash
 node --test test/component-frame.test.js test/reconciliation.test.js test/exact-narrative.test.js
 ```
+
+
+## Phase 10E: restart recovery within the existing transport
+
+The existing session-manager is already a persistent hash-only checkpoint store.
+It commits a ready mapping only after successful completion and writes inflight
+before invoking AGY. A new manager reads the same files. Do not introduce a
+second database of native history.
+
+The production driver now supplies a read-only local immutable-agent verifier
+to session planning. If a compatible checkpoint refers to a missing or changed
+agent file, Shared and Adaptive rebuild from the complete current request
+before starting AGY, with reason `session_agent_missing_or_changed`. Persistent
+returns its normal 409 conflict and leaves the mapping untouched. An existing
+agent is reverified by the driver before spawning. Neither check proves the
+native conversation still exists, detects external native turns, or establishes
+remote context integrity. If remote resumption fails, normal invalidation still
+applies; there is no automatic replay after a possible upstream invocation.
+
+Verified narrative append now also requires a fresh indexed DONE agent_response
+before retaining a successful turn. A terminal response with only replayed
+steps or a new user_input step may still be delivered, but cannot authorize an
+exact-history append. Cache read share is not a recovery input.
+
+AGY's documented ACP session loading/resumption reopens a conversation without
+replaying it (https://antigravity.google/docs/acp/). The headless stream-json
+interface sends successive prompts, not a role-preserving history import
+(https://antigravity.google/docs/cli/headless/). No supported lossless
+arbitrary-context bootstrap beyond the established Shared guard is demonstrated.
+Do not automatically break large prompts into ordinary model turns, change
+billing backends, or modify provider storage. The same 180000 and 720000
+guards remain unchanged. This recovery change does not activate the component
+compiler in production or implement native mutation.
+
+Run:
+```bash
+node --test test/gemini-session.test.js test/gemini-session-integration.test.js \
+  test/gemini-shared-session.test.js test/gemini-shared-pool.test.js \
+  test/exact-narrative.test.js test/component-frame.test.js
+```

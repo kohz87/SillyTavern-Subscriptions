@@ -351,3 +351,58 @@ test('diagnostics preserve measured per-turn usage independently of cumulative u
     assert.equal(metadata.usageWarning, 'step-usage-disagrees');
     assert.equal(metadata.lastStepIndex, null);
 });
+
+
+test('restart preflight rebuilds missing agent before native invocation and sends the complete request', async t => {
+    const manager = fixture(t);
+    await establish(manager);
+    const before = manager.inspect(identity);
+    const restarted = new GeminiSessionManager({ directory: manager.directory });
+    let checks = 0;
+    await restarted.withSession(options({ messages: followup, verifyResumeAgent: candidate => {
+        checks++;
+        assert.deepEqual(candidate, { name: before.agentName, hash: before.agentHash });
+        assert.ok(Object.isFrozen(candidate));
+        return false;
+    } }), async lease => {
+        assert.equal(lease.action, 'new');
+        assert.equal(lease.reason, 'session_agent_missing_or_changed');
+        assert.deepEqual(lease.deltaMessages, followup);
+        assert.equal(lease.conversationId, null);
+        assert.equal(lease.previousUsage, null);
+        assert.equal(lease.previousStepIndex, null);
+        assert.notEqual(lease.agentName, before.agentName);
+        lease.commit({ conversationId: 'new-native-id', responseText: reply2, agentHash, lastStepIndex: 1 });
+    });
+    assert.equal(checks, 1);
+    assert.equal(restarted.inspect(identity).conversationId, 'new-native-id');
+    assert.equal(restarted.inspect(identity).turnCount, 1);
+});
+
+test('Persistent refuses a missing agent without provider invocation or checkpoint mutation', async t => {
+    const manager = fixture(t);
+    await establish(manager);
+    const path = join(manager.directory, `${geminiSessionKey(identity)}.json`);
+    const original = readFileSync(path, 'utf8');
+    await assert.rejects(manager.withSession(options({
+        mode: 'persistent', messages: followup, verifyResumeAgent: () => false,
+    }), async () => assert.fail('Must not invoke provider')), error =>
+        error.httpStatus === 409 && /session_agent_missing_or_changed/.test(error.message));
+    assert.equal(readFileSync(path, 'utf8'), original);
+});
+
+test('a valid local agent preserves cold-cache or restart reuse; incompatible requests never call verifier', async t => {
+    const manager = fixture(t);
+    await establish(manager, {}, { usage: { ...usage1, cache_read_tokens: 0 } });
+    const restarted = new GeminiSessionManager({ directory: manager.directory });
+    await restarted.withSession(options({ messages: followup, verifyResumeAgent: () => true }), async lease => {
+        assert.equal(lease.action, 'resume');
+        assert.equal(lease.reason, 'append_only');
+        assert.deepEqual(lease.deltaMessages, [followup.at(-1)]);
+        lease.commit({ conversationId: 'conv-main', responseText: reply2, agentHash, lastStepIndex: 6 });
+    });
+    await restarted.withSession(options({ messages: [{ role: 'user', content: 'Different history' }],
+        verifyResumeAgent: () => assert.fail('No compatible resume to verify') }), async lease => {
+        assert.equal(lease.action, 'new');
+    });
+});

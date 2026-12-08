@@ -9,6 +9,9 @@ import { join } from 'node:path';
 import { planAppendTurn, splitForLane, runAppendTurn, _laneFor, _resetLanes, _checkpointsRoot, _siblingsFor, B2_LIMITS, B2_AGENT_PREFIX } from '../lib/gemini/append-lane.js';
 import { runtimeDir } from '../lib/common/runtime.js';
 import { chatWorkspace } from '../lib/gemini/agy.js';
+import { runGeminiChat } from '../lib/gemini/chat.js';
+import { extractRequestSettings } from '../lib/settings.js';
+import { loadSettings, injectRequestSettings, createGeminiSessionNonce, DEFAULT_BASE } from '../index.js';
 
 const SYS = { role: 'system', content: 'Narrator rules.\n\nLore: the harbor.' };
 const turn1 = [SYS, { role: 'user', content: 'Hi.' }, { role: 'assistant', content: 'Greetings.\n\n<Changes>\n+ met\n</Changes>' },
@@ -82,6 +85,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('1.5.26'); process.exit(0); }
+if (args[0] === 'models') { console.log('gemini-3.8-flash-high\tGemini 3.8 Flash (High)'); process.exit(0); }
 const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
 const prompt = readFileSync(0, 'utf8');
 const conv = opt('--conversation') ?? 'conv-' + randomUUID().slice(0, 8);
@@ -143,9 +147,10 @@ function writer() {
 }
 const calls = () => (existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const resolved = { agyModel: 'gemini-3.8-flash-high', agyEffort: null };
+let restoreOn = false; // the panel's "Restore on reroll and swipe" setting
 async function turn(messages, kind = 'normal', chat = 'chat-1') {
     const w = writer();
-    const out = await runAppendTurn({ messages, resolved, writer: w, chat, turn: kind, log: () => {} });
+    const out = await runAppendTurn({ messages, resolved, writer: w, chat, turn: kind, restore: restoreOn, log: () => {} });
     return { ...out, w, call: calls().at(-1) };
 }
 const b2Agents = () => readdirSync(join(chatWorkspace(), '.agents', 'agents')).filter((n) => n.startsWith(B2_AGENT_PREFIX));
@@ -220,7 +225,6 @@ test('B2 lane: continue never keeps a lane', async () => {
 });
 
 // ── Reroll / swipe restore ──
-const restoreFlag = () => join(runtimeDir(), 'b2-restore.on');
 const convFile = (conv) => join(process.env.HOME, '.gemini', 'antigravity-cli', 'conversations', conv + '.db');
 const cpFiles = () => { try { return readdirSync(_checkpointsRoot(), { recursive: true }).filter((f) => String(f).endsWith('.db')); } catch { return []; } };
 const argOf = (call, name) => (call.args.includes(name) ? call.args[call.args.indexOf(name) + 1] : null);
@@ -250,7 +254,7 @@ test('B2 restore: reroll, swipe and going back to an earlier reply resume the ma
     env();
     _resetLanes();
     rmSync(logFile, { force: true });
-    writeFileSync(restoreFlag(), '');
+    restoreOn = true;
     try {
         const chat = 'chat-r';
         const r1 = await turn(turn1, 'normal', chat);
@@ -292,7 +296,7 @@ test('B2 restore: reroll, swipe and going back to an earlier reply resume the ma
         assert.equal(r5.b2.action, 'fresh');
         assert.equal(cpFiles().length, 1, 'only the new lane\'s first state remains');
     } finally {
-        rmSync(restoreFlag(), { force: true });
+        restoreOn = false;
     }
 });
 
@@ -300,7 +304,7 @@ test('B2 restore: when agy does not honour the restored file, the run is stopped
     env({ FAKE_B2_SHADOW: '1' });
     _resetLanes();
     rmSync(logFile, { force: true });
-    writeFileSync(restoreFlag(), '');
+    restoreOn = true;
     try {
         const chat = 'chat-s';
         const r1 = await turn(turn1, 'normal', chat);
@@ -314,7 +318,7 @@ test('B2 restore: when agy does not honour the restored file, the run is stopped
         assert.equal(r2b.w.reasoning, 'hmm', 'nothing from the stopped run reached the client');
         assert.equal(argOf(r2b.call, '--conversation'), null);
     } finally {
-        rmSync(restoreFlag(), { force: true });
+        restoreOn = false;
     }
 });
 
@@ -322,7 +326,7 @@ test('B2 restore: going back to an earlier swipe of a first reply resumes that s
     env();
     _resetLanes();
     rmSync(logFile, { force: true });
-    writeFileSync(restoreFlag(), '');
+    restoreOn = true;
     try {
         const chat = 'chat-sib';
         const a = await turn(turn1, 'normal', chat);           // first reply: conversation A
@@ -346,7 +350,7 @@ test('B2 restore: going back to an earlier swipe of a first reply resumes that s
         assert.deepEqual(_siblingsFor(chat), []);
         assert.equal(b2Agents().length, 1);
     } finally {
-        rmSync(restoreFlag(), { force: true });
+        restoreOn = false;
     }
 });
 
@@ -358,4 +362,74 @@ test('B2 restore off: a swipe replaces the conversation and keeps nothing', asyn
     await turn(turn1, 'swipe', chat);
     assert.deepEqual(_siblingsFor(chat), []);
     assert.equal(b2Agents().filter((n) => n.includes('-')).length >= 1, true);
+});
+
+// ── End to end: panel settings → request body → server settings → runGeminiChat → fake agy ──
+const jsonYaml = { parse: (s) => JSON.parse(s), stringify: (o) => JSON.stringify(o) };
+const stContext = { chatId: 'Chat e2e', characterId: 0, characters: [{ avatar: 'hero.png' }] };
+function panel(gemini = {}) {
+    const root = {};
+    const s = loadSettings(root);
+    s.enabled = true;
+    s.gemini.clientId = createGeminiSessionNonce(stContext);
+    Object.assign(s.gemini, gemini);
+    return s;
+}
+async function stTurn(s, messages, type = 'normal', includeBody = '') {
+    const data = { chat_completion_source: 'custom', custom_url: DEFAULT_BASE + '/v1', custom_include_body: includeBody, type, messages };
+    assert.equal(injectRequestSettings(data, s, stContext, jsonYaml), true);
+    const body = { model: 'gemini-3.8-flash-high', messages, ...JSON.parse(data.custom_include_body) };
+    const settings = extractRequestSettings(body);
+    const w = { ...writer(), finish(x) { this.done = x; }, fail(e) { this.err = e; } };
+    await runGeminiChat({ req: null, messages, model: body.model, settings, writer: w });
+    assert.equal(w.err, undefined, String(w.err?.message ?? ''));
+    return { w, settings, call: calls().at(-1) };
+}
+
+test('end to end: with Append mode on, turn 2 resumes the same agy conversation and sends only the tail', async () => {
+    env();
+    _resetLanes();
+    rmSync(logFile, { force: true });
+    const s = panel();
+    assert.equal(s.gemini.appendMode, true, 'append mode defaults on');
+    assert.equal(s.gemini.appendRestore, true, 'restore defaults on');
+    const a = await stTurn(s, turn1);
+    assert.equal(a.settings.gemini.appendMode, true);
+    assert.equal(a.settings.gemini.appendRestore, true);
+    assert.equal(argOf(a.call, '--conversation'), null);
+    const t2 = next(turn1, a.w.text, 'Walk on.', 2);
+    const b = await stTurn(s, t2);
+    assert.equal(argOf(b.call, '--conversation'), a.call.conv, 'turn 2 resumes turn 1');
+    assert.ok(!b.call.prompt.includes('Narrator rules.'), 'the system prompt is not resent');
+    assert.ok(b.call.prompt.includes('Walk on.'));
+    assert.ok(cpFiles().length >= 1, 'restore saved a copy');
+});
+
+test('end to end: with Append mode off, or on the API backend, every turn is a fresh request', async () => {
+    env();
+    _resetLanes();
+    rmSync(logFile, { force: true });
+    const s = panel({ appendMode: false });
+    const a = await stTurn(s, turn1);
+    assert.equal(a.settings.gemini.appendMode, undefined);
+    const b = await stTurn(s, next(turn1, a.w.text, 'Walk on.', 2));
+    assert.equal(argOf(b.call, '--conversation'), null);
+    assert.ok(b.call.prompt.includes('Narrator rules.'));
+    const api = panel({ backend: 'api' });
+    const data = { chat_completion_source: 'custom', custom_url: DEFAULT_BASE, custom_include_body: '', type: 'normal', messages: turn1 };
+    injectRequestSettings(data, api, stContext, jsonYaml);
+    assert.equal(JSON.parse(data.custom_include_body).subscriptions.gemini.append_mode, undefined);
+});
+
+test('end to end: Append mode on, restore off saves nothing', async () => {
+    env();
+    _resetLanes();
+    rmSync(logFile, { force: true });
+    rmSync(_checkpointsRoot(), { recursive: true, force: true });
+    const s = panel({ appendRestore: false });
+    const a = await stTurn(s, turn1);
+    assert.equal(a.settings.gemini.appendRestore, undefined);
+    const b = await stTurn(s, next(turn1, a.w.text, 'Walk on.', 2));
+    assert.equal(argOf(b.call, '--conversation'), a.call.conv);
+    assert.equal(cpFiles().length, 0);
 });

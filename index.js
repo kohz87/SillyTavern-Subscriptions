@@ -79,6 +79,7 @@ export const defaultSettings = {
         backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false, contextMonitor: false, memoryPressure: false,
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
         sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false, exactNarrative: false, partitionedSnapshot: false,
+        appendMode: true, appendRestore: true,
     },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
@@ -221,6 +222,8 @@ export function normalizeSettings(s) {
     g.canonicalContext = asBool(g.canonicalContext, false);
     g.contextMonitor = asBool(g.contextMonitor, false);
     g.memoryPressure = asBool(g.memoryPressure, false);
+    g.appendMode = asBool(g.appendMode, true);
+    g.appendRestore = asBool(g.appendRestore, true);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
     s.notices = Array.isArray(s.notices) ? [...new Set(s.notices.filter((n) => NOTICE_IDS.includes(n)))] : [];
@@ -571,10 +574,14 @@ export function injectRequestSettings(data, settings, context, yaml) {
         || !isOurEndpoint(data.custom_url, settings)) return false;
     const manual = readGeminiSessionConfig(data.custom_include_body, yaml);
     const session = buildGeminiSessionOptions(settings, data, context, manual);
-    // B2 phase 1 diagnostic labels: main-chat turn kind + chat identity (hashed server-side; no routing effect).
+    // Main-chat turn kind + chat identity: the append mode's lane key (hashed server-side) and the diagnostic labels.
     if (!manual && ['normal', 'swipe', 'regenerate', 'continue'].includes(data.type)) {
-        const chatIdentity = geminiChatIdentity(context, settings?.gemini?.clientId);
-        if (chatIdentity) Object.assign(session, { diag_turn: data.type, diag_chat: chatIdentity });
+        const g = settings?.gemini ?? {};
+        const chatIdentity = geminiChatIdentity(context, g.clientId);
+        if (chatIdentity) {
+            Object.assign(session, { diag_turn: data.type, diag_chat: chatIdentity });
+            if (g.appendMode === true && g.backend !== 'api') Object.assign(session, { append_mode: true, ...(g.appendRestore === true ? { append_restore: true } : {}) });
+        }
     }
     data.custom_include_body = mergeIncludeBody(data.custom_include_body, buildSubscriptionsBlock(settings, data, session), yaml);
     return true;
@@ -2364,6 +2371,21 @@ function boot() {
 
             config.append(canonicalControls);
 
+            const appendControls = el('div', 'st-subs-control-group');
+            const restoreRow = makeCheckboxRow('Restore on reroll and swipe', 'stSubsGeminiAppendRestore', settings.gemini.appendRestore === true, (v) => {
+                settings.gemini.appendRestore = v;
+                saveSettingsDebounced();
+            });
+            appendControls.append(makeCheckboxRow('Append mode for the main chat', 'stSubsGeminiAppendMode', settings.gemini.appendMode === true, (v) => {
+                settings.gemini.appendMode = v;
+                restoreRow.hidden = !v;
+                saveSettingsDebounced();
+            }));
+            appendControls.append(makeHelp('Keeps one Antigravity conversation per chat and sends only the new part of each turn while the earlier prompt is unchanged, so most of it is read from cache. A changed system prompt (for example a new memory), an edited message, a long pause or a long conversation starts a fresh one automatically.'));
+            restoreRow.hidden = settings.gemini.appendMode !== true;
+            appendControls.append(restoreRow, makeHelp('Saves the conversation after each reply (a private copy in the plugin\'s .runtime folder), so a reroll, a swipe or going back to an earlier swipe continues from the matching point instead of resending everything.'));
+            config.append(appendControls);
+
             const [sessionLabel, sessionSelect] = makeSelectRow('Native chat sessions', 'stSubsGeminiSessionMode', GEMINI_SESSION_MODES, settings.gemini.sessionMode, (v) => {
                 settings.gemini.sessionMode = oneOf(GEMINI_SESSION_MODES, v, 'stateless');
                 invalidateBudgetPreview();
@@ -2499,6 +2521,7 @@ function boot() {
                 profile.hidden = !shared;
                 limits.hidden = settings.gemini.sessionMode === 'stateless' || settings.gemini.backend === 'api';
                 canonicalControls.hidden = settings.gemini.backend !== 'api';
+                appendControls.hidden = settings.gemini.backend === 'api';
                 accountPanel.hidden = settings.gemini.backend !== 'subscription';
                 exactGroup.hidden = !settings.gemini.sharedPool
                     || (settings.gemini.backend === 'subscription' && settings.gemini.partitionedSnapshot === true);

@@ -697,3 +697,31 @@ test('completed checkpoint returns the reply but invalidates exact-history reuse
     assert.equal(snapshot.res.statusCode, 200);
     assert.equal(manager.inspect(shared).state, 'ready', 'complete snapshot does not rely on exact old history');
 });
+
+
+test('opt-in pooled verified narrative uses only a compatible new user turn and invalidates after a native checkpoint', async()=>{
+    const manager=isolatedRegistry();
+    const identity={sessionId:randomUUID(),workload:'narrative',sessionEpoch:'0',sessionMode:'shared',sessionPool:true};
+    const settings=settingsFor(identity,{sessionMode:'shared',sessionPool:true,exactNarrative:true});
+    const lane=()=>manager.inspect(identity).lanes.find(l=>l.contextPolicy==='verified-narrative-append');
+    configure();
+    const first=await chat(INITIAL_MESSAGES,settings);
+    assert.equal(first.res.statusCode,200);
+    const before=lane();
+    assert.equal(before.state,'ready');
+    assert.doesNotMatch(runs().at(-1).prompt,/Earlier auxiliary tasks and outputs/);
+    const next=[...INITIAL_MESSAGES,{role:'assistant',content:REPLIES[0]},{role:'user',content:'Check record 501.'}];
+    configure({turn:1,replay:true});
+    const second=await chat(next,settings);
+    assert.equal(second.res.statusCode,200);
+    assert.equal(lane().conversationId,before.conversationId);
+    assert.equal(lane().lastReason,'append_only');
+    assert.match(runs().at(-1).prompt,/record 501/);
+    assert.doesNotMatch(runs().at(-1).prompt,/record 500|Stay in character|First reply/);
+    const checkpoint={input_tokens:10000,output_tokens:30,thinking_tokens:29,cache_read_tokens:0,total_tokens:10030};
+    configure({turn:2,beforeCheckpoint:checkpoint});
+    const third=await chat([...next,{role:'assistant',content:REPLIES[1]},{role:'user',content:'Next.'}],settings);
+    assert.equal(third.res.statusCode,200);
+    assert.equal(lane().state,'invalid');
+    assert.equal(lane().lastReason,'native_checkpoint_observed');
+});

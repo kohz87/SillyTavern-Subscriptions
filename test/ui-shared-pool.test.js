@@ -72,3 +72,23 @@ test('POOL-UI-03 pool diagnostics distinguish model lanes and do not invent cach
     assert.equal(values['Lane 1 · Last request cache read tokens'], '90');
     assert.equal(values['Lane 2 · CLI totals: cache read tokens'], 'Unavailable');
 });
+
+
+test('verified narrative append is opt-in and never propagates through auxiliary macros',()=>{
+    const s=settings(),c=context();
+    assert.equal(s.gemini.exactNarrative,false);
+    s.gemini.exactNarrative=true;
+    assert.equal(buildGeminiSessionOptions(s,{type:'normal'},c).exact_narrative,undefined);
+    s.gemini.sharedPool=true;
+    const main=buildGeminiSessionOptions(s,{type:'normal'},c);
+    assert.equal(main.exact_narrative,true);
+    assert.equal(parse(main).exactNarrative,true);
+    const macro=JSON.parse(buildGeminiSharedMacro(s,c));
+    assert.equal(macro.exact_narrative,undefined);
+    assert.equal(buildGeminiSessionOptions(s,{type:'normal'},c,{...macro,exact_narrative:true}).exact_narrative,undefined);
+    for(const workload of ['extension','unspecified','other'])assert.equal(parse({...main,workload}).exactNarrative,undefined);
+    assert.equal(parse({...main,session_pool:false}).exactNarrative,undefined);
+    assert.equal(parse({...main,exact_narrative:'true'}).exactNarrative,undefined);
+    for(const type of ['quiet','continue','impersonate'])assert.equal(buildGeminiSessionOptions(s,{type},c).exact_narrative,undefined);
+    assert.equal(buildGeminiSessionOptions(s,{type:'regenerate'},c).session_reset,true);
+});

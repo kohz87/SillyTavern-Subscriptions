@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.5.0';
+export const UI_VERSION = '3.5.1';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -78,7 +78,7 @@ export const defaultSettings = {
     gemini: {
         backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false, contextMonitor: false,
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
-        sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false,
+        sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false, exactNarrative: false,
     },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
@@ -215,6 +215,7 @@ export function normalizeSettings(s) {
     g.sharedTtlMinutes = sharedTtl(g.sharedTtlMinutes);
     g.sharedMaxTurns = sharedMaxTurns(g.sharedMaxTurns);
     g.sharedPool = asBool(g.sharedPool, false);
+    g.exactNarrative = asBool(g.exactNarrative, false);
     g.diagnostics = asBool(g.diagnostics, false);
     g.canonicalContext = asBool(g.canonicalContext, false);
     g.contextMonitor = asBool(g.contextMonitor, false);
@@ -554,6 +555,7 @@ export function buildGeminiSessionOptions(settings, data = {}, context = {}, man
         ...base, session_mode: mode, ...scope,
         ...(mode === 'shared' ? {
             session_max_turns: sharedMaxTurns(g.sharedMaxTurns),
+            ...(g.sharedPool === true && g.exactNarrative === true ? { exact_narrative: true } : {}),
             ...(['swipe', 'regenerate'].includes(data.type) ? { session_reset: true } : {}),
         } : {}),
     };
@@ -1047,7 +1049,8 @@ const sessionDate = (value) => {
 export function geminiSessionRows(session) {
     if (!isPlainObject(session)) return [];
     if (session.sessionPool === true && Array.isArray(session.lanes)) {
-        const rows = [['Session mode', 'Shared Pool (Snapshot)'], ['Retained lanes', sessionCount(session.lanes.length)]];
+        const hasExact = session.lanes.some(lane => lane?.contextPolicy === 'verified-narrative-append');
+        const rows = [['Session mode', hasExact ? 'Shared Pool (Snapshot + Verified Narrative)' : 'Shared Pool (Snapshot)'], ['Retained lanes', sessionCount(session.lanes.length)]];
         for (const [index, lane] of session.lanes.entries()) {
             if (!isPlainObject(lane) || lane.poolLane !== true) continue;
             const prefix = `Lane ${index + 1}`;
@@ -1109,7 +1112,7 @@ export function geminiBudgetScopeKey(settings, context) {
         || !['subscription','auto'].includes(g.backend)) return null;
     const scope = geminiSessionScope(settings, context);
     return scope ? JSON.stringify([scope.session_id, scope.session_epoch, scope.session_pool === true,
-        settings.endpointBase, g.backend, g.effort]) : null;
+        settings.endpointBase, g.backend, g.effort, g.exactNarrative === true]) : null;
 }
 
 /** Inspect the already-injected ready-event request; do not modify it. */
@@ -1858,11 +1861,19 @@ function boot() {
             ));
             sharedControls.append(makeCheckboxRow('Pool Shared sessions by resolved model/runtime', 'stSubsGeminiSharedPool', settings.gemini.sharedPool === true, (v) => {
                 settings.gemini.sharedPool = v;
+                updateSessionControls();
                 invalidateBudgetPreview();
                 saveSettingsDebounced();
                 void refreshGeminiSession();
             }));
             sharedControls.append(makeHelp('Opt-in: keep one independent Snapshot session per compatible runtime within this saved chat. Compatible chat and auxiliary tasks share a lane. Other models, efforts and runtime settings get separate lanes. The existing single-conversation Shared mode remains available. Switching strategies does not migrate old sessions; reset the chat to start fresh.'));
+            const exactNarrativeControl = makeCheckboxRow('Verified narrative append (experimental)', 'stSubsGeminiExactNarrative', settings.gemini.exactNarrative === true, (v) => {
+                settings.gemini.exactNarrative = v;
+                invalidateBudgetPreview();
+                saveSettingsDebounced();
+                void refreshGeminiSession();
+            });
+            sharedControls.append(exactNarrativeControl, makeHelp('Requires Shared Pool. Main chat gets a separate exact-history lane. Only an unchanged complete prefix, verified previous reply and one new plain text user message can resume. Edited, hidden or moved prompts rebuild; auxiliary lanes remain Snapshot. The complete current prompt must still fit the existing 180 KB guard. This may reduce repeated bytes on compatible turns, but frequent dynamic state changes can reduce cache reuse.'));
             const maxTurnsLabel = el('label', 'st-subs-label', 'Shared calls before rebuilding');
             maxTurnsLabel.htmlFor = 'stSubsGeminiSharedMaxTurns';
             const maxTurnsInput = document.createElement('input');
@@ -1917,6 +1928,7 @@ function boot() {
             function updateSessionControls() {
                 const shared = settings.gemini.sessionMode === 'shared';
                 sharedControls.hidden = !shared;
+                exactNarrativeControl.hidden = !settings.gemini.sharedPool;
                 ttlInput.value = String(shared ? settings.gemini.sharedTtlMinutes : settings.gemini.sessionTtlMinutes);
                 ttlLabel.textContent = shared ? 'Shared idle session retention (minutes)' : 'Idle session retention (minutes)';
                 ttlInput.classList.remove('st-subs-invalid');

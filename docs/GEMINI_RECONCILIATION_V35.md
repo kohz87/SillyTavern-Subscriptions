@@ -330,3 +330,48 @@ be deployed together after verification; the branch version is 3.5.0 so the
 existing version-gated auto-installer can update its managed UI on restart.
 Do not deploy until the regression tests pass. Existing manually cloned UIs
 must be updated independently. No live browser test has been executed.
+
+
+## Phase 8: verified narrative append (3.5.1 development build)
+
+Opt-in checkbox in Shared Pool: "Verified narrative append (experimental)".
+Default off. The normal narrative lane uses a separately salted runtime
+identity and the already-existing exact-history reconciliation planner.
+Auxiliary profiles retain their existing complete Snapshot behavior, even
+on the same model. The old Snapshot narrative lane cannot be reused as an
+exact-history lane; turning this on starts a separate lane.
+
+The previous complete ordered message array and delivered reply must
+match the stored checkpoint (using the existing outer-whitespace reply
+normalization), with a known native step boundary and exactly one new
+plain text user message. For this deliberately narrow path all messages must have only
+role/content fields and string content; tools, images, extra metadata,
+moving instructions, edited replies, hidden history and changed state
+cause a full rebuild. The native step observer invalidates exact reuse on
+any observed checkpoint; failed or incomplete results still invalidate.
+A ready local mapping is not a guarantee of remote semantic retention.
+
+The complete current prompt must independently pass the unchanged Shared
+180,000-byte stdin preflight and 720,000-byte canonical JSON guard even
+when the planned append is tiny. The exact lane never spills to the
+agent. Actual submitted message JSON plus delivered reply bytes counts
+against the existing cumulative session limit. No paid API route,
+automatic summarization, instruction rewriting, or arbitrary remote
+mutation is added. The existing 32-call and idle limits apply.
+
+The full request comparison happens at the actual backend boundary;
+no pre-merge provenance is invented from an assembled system block.
+The checked SillyTavern release's CHAT_COMPLETION_PROMPT_READY event
+already follows system-message squashing; precise extension source IDs
+remain future integration work. Moving post-history instructions and
+MemoryBook hiding may make almost every real narrative turn incompatible.
+This option is experimental, not a guaranteed performance improvement.
+Keep Snapshot mode for dynamic prompts until comparative evidence exists.
+
+Run offline:
+```bash
+node --test test/exact-narrative.test.js test/ui-shared-pool.test.js \
+  test/gemini-session.test.js test/gemini-session-integration.test.js \
+  test/ui-context-budget.test.js test/ui.test.js
+```
+No real model calls are made. Run full regressions before deployment.

@@ -88,3 +88,27 @@ test('account fetch is same-origin and quota refresh is explicit POST, no fallba
     await assert.rejects(fetchGeminiAccount(true,{fetchImpl:async()=>{calls++;return {ok:false,status:403};}}));
     assert.equal(calls,1);
 });
+
+
+test('AGY 1.5.25 live response shape preserves both quota groups and normalizes epoch reset sentinel',()=>{
+    // Sanitized shape of the user-host December 8 CLI response, with
+    // synthetic non-boundary fractions and dates; no account-specific data.
+    const groups=parseAgyQuota(JSON.stringify({
+        conversation_id:'',status:'SUCCESS',response:'quota table',duration_seconds:0,
+        num_turns:0,usage:{input_tokens:0,output_tokens:0,thinking_tokens:0,cache_read_tokens:0,total_tokens:0},
+        command:{name:'usage',data:{description:'Within each group, models share limits.',groups:[
+            {name:'Gemini Models',description:'Models within this group',buckets:[
+                {id:'gemini-weekly',name:'Weekly Limit Remaining',window:'weekly',remaining_fraction:0.0125,reset_time:'2030-01-06T01:00:00Z'},
+                {id:'gemini-5h',name:'Five Hour Limit Remaining',window:'5h',remaining_fraction:0.719,reset_time:'2030-01-01T07:30:00Z'}
+            ]},
+            {name:'Claude and GPT models',buckets:[
+                {id:'3p-weekly',name:'Weekly Limit Remaining',window:'weekly',remaining_fraction:0.574,reset_time:'2030-01-03T01:00:00Z'},
+                {id:'3p-5h',name:'Five Hour Limit Remaining',window:'5h',remaining_fraction:1,reset_time:'1970-01-01T00:00:00Z'}
+            ]}
+        ]}}
+    }));
+    assert.deepEqual(groups.map(g=>g.name),['Gemini Models','Claude and GPT models']);
+    assert.deepEqual(groups.map(g=>g.buckets.map(b=>b.remainingFraction)),[[0.0125,0.719],[0.574,1]]);
+    assert.equal(groups[0].buckets[0].resetAt,'2030-01-06T01:00:00.000Z');
+    assert.equal(groups[1].buckets[1].resetAt,null);
+});

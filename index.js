@@ -1064,7 +1064,7 @@ export function renderGeminiAccount(box, account) {
             const tone = !known ? undefined : fraction <= 0.1 ? 'err' : fraction <= 0.2 ? 'warn' : 'ok';
             panel.append(row(title, known ? (fraction * 100).toFixed(1) + '% remaining' : 'Unavailable', tone));
             if (known) panel.append(budgetMeter(title + ' remaining', fraction, 1, tone));
-            panel.append(row('Resets', sessionDate(bucket?.resetAt)));
+            panel.append(row('Resets', bucket?.resetAt == null ? 'Not reported' : sessionDate(bucket.resetAt)));
         }
         box.append(panel);
     }

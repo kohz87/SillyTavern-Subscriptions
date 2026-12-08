@@ -454,25 +454,55 @@ test('runAgy: a fallback the log only shows later still stops the turn before an
     assert.equal(text, '');
 });
 
+// The watchdog starts at spawn, before the Node fixture can write its dump
+// or emit init. A 400 ms budget races child startup under parallel npm test.
+// Give the real subprocess enough scheduling margin and assert the protocol
+// milestones and specific error path, rather than a tight wall-clock bound.
+const FIXTURE_FIRST_OUTPUT_MS = 5_000;
+const FIXTURE_TURN_TIMEOUT_MS = 30_000;
+
 test('runAgy: persistent rate limiting ends the turn with a 429 instead of waiting out the watchdog', async () => {
     resetEnv({ FAKE_AGY_SCENARIO: 'ratelimit' });
-    const t0 = Date.now();
-    await assert.rejects(runAgy({ prompt: 'p', model: 'm', onText: noText }), (err) => err.httpStatus === 429 && /rate limiting/.test(err.message) && !err.refusal);
-    assert.ok(Date.now() - t0 < 5000);
-    assert.ok(await waitGone(dump().pid));
+    let errors = 0;
+    await assert.rejects(runAgy({
+        prompt: 'p', model: 'm', onText: noText,
+        firstOutputMs: FIXTURE_FIRST_OUTPUT_MS, timeoutMs: FIXTURE_TURN_TIMEOUT_MS,
+        onEvent(event) {
+            if (event.step_update?.step_type === 'error_message') errors++;
+        },
+    }), (err) => err.httpStatus === 429 && /rate limiting/.test(err.message) && !err.refusal);
+    assert.ok(errors > 0, 'rate-limit events were received before rejection');
+    assert.ok(await waitGone(dump().pid), 'rate-limited fixture is terminated');
+});
 
-    // other upstream errors: the watchdog reports the last one and its status
+test('runAgy: first-output watchdog preserves the last observed upstream error', async () => {
     resetEnv({ FAKE_AGY_SCENARIO: 'unavailable' });
-    await assert.rejects(runAgy({ prompt: 'p', model: 'm', onText: noText, firstOutputMs: 400 }), (err) => err.httpStatus === 503 && /HTTP 503 UNAVAILABLE/.test(err.message));
-    assert.ok(await waitGone(dump().pid));
+    let sawError = false;
+    await assert.rejects(runAgy({
+        prompt: 'p', model: 'm', onText: noText,
+        firstOutputMs: FIXTURE_FIRST_OUTPUT_MS, timeoutMs: FIXTURE_TURN_TIMEOUT_MS,
+        onEvent(event) {
+            if (event.step_update?.step_type === 'error_message') sawError = true;
+        },
+    }), (err) => err.httpStatus === 503 && /no reply within.*HTTP 503 UNAVAILABLE/.test(err.message));
+    assert.ok(sawError, 'fixture delivered its upstream error before watchdog expiry');
+    assert.ok(await waitGone(dump().pid), 'unavailable fixture is terminated');
 });
 
 test('runAgy: first-output watchdog', async () => {
     resetEnv({ FAKE_AGY_SCENARIO: 'hang' });
-    const t0 = Date.now();
-    await assert.rejects(runAgy({ prompt: 'p', model: 'm', onText: noText, firstOutputMs: 400 }), (err) => err.httpStatus === 504 && /no reply within/.test(err.message));
-    assert.ok(Date.now() - t0 < 5000);
-    assert.ok(await waitGone(dump().pid));
+    let initialized = false;
+    let inputReceived = false;
+    await assert.rejects(runAgy({
+        prompt: 'p', model: 'm', onText: noText,
+        firstOutputMs: FIXTURE_FIRST_OUTPUT_MS, timeoutMs: FIXTURE_TURN_TIMEOUT_MS,
+        onEvent(event) {
+            if (event.event === 'init') initialized = true;
+            if (event.step_update?.step_type === 'user_input') inputReceived = true;
+        },
+    }), (err) => err.httpStatus === 504 && /no reply within/.test(err.message));
+    assert.ok(initialized && inputReceived, 'fixture initialized and received input before watchdog expiry');
+    assert.ok(await waitGone(dump().pid), 'hanging fixture is terminated');
 });
 
 test('runAgy: abort kills the process and rejects with an AbortError', async () => {

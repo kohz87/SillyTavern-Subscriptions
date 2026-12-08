@@ -40,3 +40,57 @@ node --test test/stable-core.test.js test/component-frame.test.js test/context-b
 ```
 
 Obtain the metadata-only report for at least one actual narrative capture. Establish how much of the leading block is eligible, where unknown gaps are, and whether the candidate remains within the existing guards. Only then consider integrating a candidate policy into the session manager. A reliable live source ledger and semantic acceptance across MemoryBooks updates remain unresolved. Do not claim this branch implements stable-core native session reuse.
+
+
+## Phase 1B: inspect actual expanded source IDs without a generation
+
+The user's raw SS_v2 export and older HAR matched no leading source text.
+Even macro-free preset blocks failed. This does not establish a particular
+transformation. ST 1.18.0 retains the populated MessageCollection in
+PromptManager.setChatCompletion before squash. Its native tryGenerate calls
+Generate('normal', {}, true); prepareOpenAIMessages skips squash for dry runs,
+and Generate returns before the chat completion request. Token counting and
+other extension dry-run hooks may still execute. Foreground Story Suite
+interceptors may be skipped, so this is NOT a live narrative sample.
+
+The manual scripts/inspect-prompt-sources.js module captures a fresh
+pre-squash flattened collection on the dry-run event and compares it exactly
+to the event's final message array after the awaited dry run. A changed chat,
+multiple events, unsupported metadata or any final rewrite rejects the
+capture. The temporary listener is removed. It does not patch ST methods,
+change settings, log prompt content, or activate any runtime policy.
+
+For a single-character custom Gemini chat, when the UI is idle:
+
+```bash
+cp scripts/inspect-prompt-sources.js "$HOME/SillyTavern/public/scripts/extensions/third-party/SillyTavern-Subscriptions-UI/inspect-prompt-sources.js"
+```
+
+In the browser developer console:
+
+```js
+const { inspectPromptSources } = await import('/scripts/extensions/third-party/SillyTavern-Subscriptions-UI/inspect-prompt-sources.js');
+const sourceReport = await inspectPromptSources();
+console.table(sourceReport.leadingSources);
+console.table(sourceReport.laterInstructions);
+console.log(sourceReport.leadingTextBytes, sourceReport.firstNonblankSource);
+```
+
+The default report contains source identifiers, roles, positions and byte
+counts, no prompt text. To save an exact local sensitive dry-run capture,
+explicitly call inspectPromptSources({download:true}); this downloads
+stable-core-dry-run.json to the browser machine. Transfer it to the local
+audit checkout if needed, do not upload the raw capture to a service.
+Select actual observed stable source IDs explicitly:
+
+```bash
+node scripts/audit-context-budget.mjs --stable-ledger --static-ids main stable-core-dry-run.json
+```
+
+The ledger adapter checks row indices, roles, text byte counts and unique
+selected IDs; it uses the expanded text rather than raw preset text.
+The existing exact matcher and conservative prefix planner remain in use.
+The report labels its assembly as st-dry-run and workload unknown.
+Repeated or transformed content can still prevent projection. A dry-run
+candidate is not permission to reuse a native session. A verified live
+assembly path and repeated snapshots are needed before enabling transport.

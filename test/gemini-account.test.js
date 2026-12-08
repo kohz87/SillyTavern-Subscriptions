@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAgyQuota, createGeminiQuotaReader, observeSubscriptionSuccess, geminiSubscriptionActivity, QUOTA_REFRESH_MS } from '../lib/gemini/account.js';
-import { fetchGeminiAccount, providerReadiness } from '../index.js';
+import { fetchGeminiAccount, providerReadiness, geminiQuotaCheckTimestamp, mergeGeminiAccountObservation } from '../index.js';
 
 const output = () => JSON.stringify({status:'SUCCESS',num_turns:0,usage:{total_tokens:0},account:'private-user@example.test',
     command:{data:{groups:[{name:'Gemini Models',buckets:[
@@ -111,4 +111,28 @@ test('AGY 1.5.25 live response shape preserves both quota groups and normalizes 
     assert.deepEqual(groups.map(g=>g.buckets.map(b=>b.remainingFraction)),[[0.0125,0.719],[0.574,1]]);
     assert.equal(groups[0].buckets[0].resetAt,'2030-01-06T01:00:00.000Z');
     assert.equal(groups[1].buckets[1].resetAt,null);
+});
+
+
+test('recent real quota evidence updates subscription badge without a generation or changing readiness',()=>{
+    const now=Date.now();
+    const provider={cli:{found:true},settings:{overflowOn:false},backends:{subscription:{ready:null},api:{ready:null}}};
+    const quota={ok:true,fetchedAt:now,groups:parseAgyQuota(output())};
+    const account={available:true,activity:{lastSuccessfulAt:null},quota};
+    const observed=mergeGeminiAccountObservation(provider,account);
+    assert.equal(geminiQuotaCheckTimestamp(quota),now);
+    assert.equal(providerReadiness('gemini',observed,'subscription').state,'quota checked');
+    assert.equal(observed.backends.subscription.ready,null);
+    assert.equal(provider.subscriptionQuota,undefined);
+    assert.equal(providerReadiness('gemini',observed,'api').state,'key not visible');
+    assert.equal(providerReadiness('gemini',{...observed,settings:{overflowOn:true}},'subscription').state,'sign-in unchecked');
+    for(const q of [{...quota,ok:false},{...quota,fetchedAt:now-31*60000},{...quota,fetchedAt:now+60000},
+        {...quota,groups:[]},{...quota,groups:[{name:'unknown',buckets:[{remainingFraction:null}]}]}]){
+        assert.equal(providerReadiness('gemini',{...observed,subscriptionQuota:q},'subscription').state,'sign-in unchecked');
+    }
+    const zero={...quota,groups:[{name:'exhausted',buckets:[{remainingFraction:0}]}]};
+    assert.equal(providerReadiness('gemini',{...observed,subscriptionQuota:zero},'subscription').state,'quota checked');
+    const blocked={...provider,backends:{subscription:{ready:false}}};
+    assert.equal(mergeGeminiAccountObservation(blocked,account),blocked);
+    assert.equal(providerReadiness('gemini',mergeGeminiAccountObservation(observed,{available:false}),'subscription').state,'sign-in unchecked');
 });

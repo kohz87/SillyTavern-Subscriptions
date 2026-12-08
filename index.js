@@ -712,6 +712,25 @@ function subscriptionProblem(provider, c, sub) {
  * `ok`, which can be true with only an API key while Subscription needs a login).
  * @returns {{ tone: 'ok'|'warn'|'err'|'unknown', state: string, text: string, detail?: string }}
  */
+/** A successful quota read is evidence of account access, not proof of a
+ * current login or that any remaining limit permits a generation. */
+export function geminiQuotaCheckTimestamp(quota) {
+    const at = quota?.fetchedAt;
+    if (quota?.ok !== true || !Number.isSafeInteger(at) || at <= 0 || !Array.isArray(quota.groups)) return null;
+    return quota.groups.some(group => Array.isArray(group?.buckets) && group.buckets.some(bucket =>
+        typeof bucket?.remainingFraction === 'number' && Number.isFinite(bucket.remainingFraction)
+        && bucket.remainingFraction >= 0 && bucket.remainingFraction <= 1)) ? at : null;
+}
+
+export function mergeGeminiAccountObservation(provider, account) {
+    if (!isPlainObject(provider) || subscriptionInfo('gemini', provider).ready !== null || !isPlainObject(account)) return provider;
+    return {
+        ...provider,
+        subscriptionActivity: account.available === true ? account.activity : { lastSuccessfulAt: null },
+        subscriptionQuota: account.available === true ? account.quota ?? null : null,
+    };
+}
+
 export function providerReadiness(provider, c, backend) {
     const b = BACKENDS.includes(backend) ? backend : 'subscription';
     const result = (tone, state, detail) => ({ tone, state, text: `${state} · ${BACKEND_SHORT[b]}`, detail: detail || undefined });
@@ -750,11 +769,16 @@ export function providerReadiness(provider, c, backend) {
     // Subscription — and Claude Auto, which always starts on the subscription
     // (the key is only overflow when the usage window is exhausted).
     if (sub.ready === true) return result('ok', 'ready', b === 'auto' && api.ready === true ? 'API key armed for overflow only.' : undefined);
-    if (sub.ready === null && provider === 'gemini' && b === 'subscription') {
-        const at = c.subscriptionActivity?.lastSuccessfulAt;
-        if (Number.isSafeInteger(at) && at > 0 && at <= Date.now()
-            && Date.now() - at <= 30 * 60 * 1000) {
-            return result('ok', 'recent success', 'Last successful subscription generation: ' + sessionDate(at) + '. Historical evidence, not a current login check.');
+    if (sub.ready === null && provider === 'gemini' && b === 'subscription' && c.cli?.found && !geminiRelay(c)) {
+        const now = Date.now();
+        const recent = at => Number.isSafeInteger(at) && at > 0 && at <= now && now - at <= 30 * 60 * 1000;
+        const turnAt = c.subscriptionActivity?.lastSuccessfulAt;
+        const quotaAt = geminiQuotaCheckTimestamp(c.subscriptionQuota);
+        if (recent(quotaAt) && (!recent(turnAt) || quotaAt >= turnAt)) {
+            return result('ok', 'quota checked', 'Quota received from AGY: ' + sessionDate(quotaAt) + '. Account-access evidence, not a guarantee of current login or generation availability.');
+        }
+        if (recent(turnAt)) {
+            return result('ok', 'recent success', 'Last successful subscription generation: ' + sessionDate(turnAt) + '. Historical evidence, not a current login check.');
         }
     }
     if (sub.ready === null) return result('unknown', provider === 'gemini' ? 'sign-in unchecked' : 'login unverified',sub.message ?? 'The login cannot be checked from here (e.g. it is in the macOS Keychain) — the first chat will tell.');
@@ -1016,6 +1040,11 @@ function geminiSection(c, backend) {
     sec.append(apiKeyRow(c));
     sec.append(backendRows('gemini', c, backend));
     if (c.message) sec.append(row('Note', c.message, 'warn'));
+    if (backend === 'subscription' && c.cli?.found && !relay && subscriptionInfo('gemini', c).ready !== false) {
+        const quota = el('div', 'st-subs-account-panel');
+        renderGeminiAccount(quota, { available: true, activity: c.subscriptionActivity, quota: c.subscriptionQuota });
+        sec.append(quota);
+    }
     return sec;
 }
 
@@ -1043,7 +1072,7 @@ export function renderGeminiAccount(box, account) {
     box.append(row('Last successful subscription turn', validAt ? sessionDate(at) : 'Not observed since server start', validAt ? 'ok' : undefined));
     const quota = account.quota;
     if (!quota) {
-        box.append(makeHelp('Refresh quota to retrieve actual remaining subscription limits from AGY.'));
+        box.append(makeHelp('Use Refresh quota or the Status & quota refresh button to retrieve subscription limits from AGY. No model generation is needed.'));
         return;
     }
     box.append(row('Quota last checked', sessionDate(quota.fetchedAt)));
@@ -1760,7 +1789,7 @@ function boot() {
     let sessionGen = 0;
     let sessionInspected = false;
     let sessionResetBusy = false;
-    let accountBusy = false;
+    let accountInFlight = null;
     let accountInspected = false;
     let budgetGen = 0;
     let lastBudgetPreview = null;
@@ -1994,27 +2023,42 @@ function boot() {
     async function refreshGeminiAccount({ quota = false } = {}) {
         const box = document.getElementById('st_subs_gemini_account');
         const button = document.getElementById('st_subs_gemini_quota_refresh');
-        if (!box || disposed || accountBusy || getSettings().gemini.backend !== 'subscription') return;
+        if (!box || disposed || getSettings().gemini.backend !== 'subscription') return;
+        // If the user clicks refresh while the cheap cached read is pending,
+        // wait for it and perform the requested quota check instead of dropping it.
+        if (accountInFlight) {
+            const pending = accountInFlight;
+            if (!quota || pending.quota) return pending.promise;
+            await pending.promise;
+            return refreshGeminiAccount({ quota: true });
+        }
         accountInspected = true;
-        accountBusy = true;
         button?.setAttribute('aria-disabled', 'true');
         box.setAttribute('aria-busy', 'true');
         if (quota) box.textContent = 'Checking subscription quota…';
-        try {
-            const account = await fetchGeminiAccount(quota, { sameOriginHeaders: globalThis.SillyTavern.getContext().getRequestHeaders?.() });
-            if (disposed || getSettings().gemini.backend !== 'subscription') return;
-            renderGeminiAccount(box, account);
-            const provider = lastStatus?.providers?.gemini;
-            if (provider && subscriptionInfo('gemini', provider).ready === null) {
-                provider.subscriptionActivity = account.available ? account.activity : { lastSuccessfulAt: null };
-                rerender();
+        const promise = (async () => {
+            try {
+                const account = await fetchGeminiAccount(quota, { sameOriginHeaders: globalThis.SillyTavern.getContext().getRequestHeaders?.() });
+                if (disposed || getSettings().gemini.backend !== 'subscription') return;
+                renderGeminiAccount(box, account);
+                const provider = lastStatus?.providers?.gemini;
+                if (provider) {
+                    lastStatus.providers.gemini = mergeGeminiAccountObservation(provider, account);
+                    rerender();
+                }
+                return account;
+            } catch {
+                if (!disposed && getSettings().gemini.backend === 'subscription') box.textContent = 'Account details unavailable. Update the server plugin or try refreshing.';
             }
-        } catch {
-            if (!disposed && getSettings().gemini.backend === 'subscription') box.textContent = 'Account details unavailable. Update the server plugin or try refreshing.';
-        } finally {
-            accountBusy = false;
-            button?.setAttribute('aria-disabled', 'false');
-            box.removeAttribute('aria-busy');
+        })();
+        accountInFlight = { quota, promise };
+        try { return await promise; }
+        finally {
+            if (accountInFlight?.promise === promise) {
+                accountInFlight = null;
+                button?.setAttribute('aria-disabled', 'false');
+                box.removeAttribute('aria-busy');
+            }
         }
     }
 
@@ -2048,7 +2092,7 @@ function boot() {
         btn.querySelector('i')?.classList.toggle('fa-spin', busy);
     }
 
-    async function refreshStatus({ deep = false } = {}) {
+    async function refreshStatus({ deep = false, refreshGeminiQuota = false } = {}) {
         const box = document.getElementById('st_subs_status');
         if (!box || disposed) return;
         const gen = ++statusGen;
@@ -2059,11 +2103,18 @@ function boot() {
         const expanded = expandedDetails(box);
         box.textContent = deep ? 'Checking (including Codex account and rate limits)…' : 'Checking…';
         try {
-            const [status, quota] = await Promise.all([
+            const [status, quota, account] = await Promise.all([
                 pluginFetch(`/status${query}`, `/status${query}`, settings, deep ? 30000 : 15000),
                 pluginFetch(`/quota${query}`, `/v1/usage/quota${query}`, settings, 20000).catch((err) => ({ fetchError: errorText(err) })),
+                refreshGeminiQuota && settings.gemini.backend === 'subscription'
+                    && ['all', 'gemini'].includes(settings.scope) ? refreshGeminiAccount({ quota: true }) : null,
             ]);
             if (gen !== statusGen || disposed) return; // a newer refresh owns the box
+            // /status may finish before the explicit quota lookup. Merge the
+            // result of that lookup, not the older parallel status snapshot.
+            if (status?.providers?.gemini && account && getSettings().gemini.backend === 'subscription') {
+                status.providers.gemini = mergeGeminiAccountObservation(status.providers.gemini, account);
+            }
             lastStatus = status;
             lastQuota = quota;
             renderStatus(box, status, quota, getSettings(), expanded);
@@ -2508,13 +2559,13 @@ function boot() {
         statusHeader.append(el('b', null, 'Status & quota'));
         const statusRefresh = makeButton('st-subs-status-refresh', undefined, 'Refresh status');
         statusRefresh.id = 'st_subs_status_refresh';
-        statusRefresh.title = 'Refresh status (also checks the Codex account and rate limits when Codex is in use)';
+        statusRefresh.title = 'Refresh status and quota for the selected subscription providers';
         statusRefresh.setAttribute('aria-disabled', 'false');
         statusRefresh.append(el('i', 'fa-solid fa-rotate'));
         statusRefresh.addEventListener('click', () => {
             if (statusBusy) return;
             const current = getSettings();
-            refreshStatus({ deep: shouldDeepProbe(current, lastStatus) });
+            refreshStatus({ deep: shouldDeepProbe(current, lastStatus), refreshGeminiQuota: true });
         });
         statusHeader.append(statusRefresh);
         const statusBox = el('div', 'st-subs-status-box', 'Press refresh to check the three subscriptions.');

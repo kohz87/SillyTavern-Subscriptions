@@ -293,3 +293,40 @@ The synthetic regression recreates accumulated summary growth with bounded
 recent history and a shorter consolidated memory. It validates budget
 arithmetic only, not semantic equivalence of summaries. The single-message
 guard is unchanged; no native incremental transport is implemented.
+
+
+## Phase 7: opt-in pre-submit context monitor (3.5.0 development build)
+
+The Subscriptions panel adds "Preview Shared narrative context budget"
+(default off). The existing SillyTavern CHAT_COMPLETION_SETTINGS_READY event
+is awaited before the normal narrative POST on the checked ST release.
+When explicitly enabled, a scoped Shared narrative Gemini request for the
+configured endpoint gets a same-origin JSON POST to
+/api/plugins/subscriptions/gemini/context-budget. It sends only the assembled
+messages, uses ST request headers, rejects redirects, has a two-second fetch
+timeout and a 1 MiB preview body limit. It never falls back to the standalone
+listener or calls a provider, persists a prompt, changes generation data
+beyond the existing settings injection, or changes the 180,000-byte guard.
+The server-side handler uses the existing auditor and returns only counters.
+Host auth/CSRF middleware applies. Failure leaves ordinary generation intact.
+
+The gauge is a pre-submit browser-message projection, not a continuous
+editor counter or a guarantee of the final listener request. ST conversion
+and later hooks can change the assembled messages. Warning toasts fire on
+severity transitions, never cancel or automatically consolidate. Deltas
+compare the prior measured preview for the same runtime key within this tab.
+Chat, epoch, settings and history changes invalidate the baseline. Extension
+calls do not overwrite the narrative preview. Session cache read share and
+submitted bytes remain separate; actual active context size and exact source
+ownership are not inferred.
+
+Run in the isolated development checkout:
+```bash
+node --test test/context-budget.test.js test/context-budget-monitor.test.js \
+  test/ui-context-budget.test.js test/gemini-session-http.test.js
+```
+All of these are local tests, not paid inference. The new UI and backend must
+be deployed together after verification; the branch version is 3.5.0 so the
+existing version-gated auto-installer can update its managed UI on restart.
+Do not deploy until the regression tests pass. Existing manually cloned UIs
+must be updated independently. No live browser test has been executed.

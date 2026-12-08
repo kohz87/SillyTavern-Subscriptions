@@ -42,6 +42,7 @@ import express from 'express';
 
 import { startStandaloneListener, stopStandaloneListener, handleStatus, handleQuota, handleModels, handleGeminiSession } from './lib/listener.js';
 import { stopAppServer } from './lib/codex/app-server.js';
+import { handleGeminiContextPreview, CONTEXT_PREVIEW_MAX_BYTES } from './lib/gemini/context-preview.js';
 import { sdkUpdateNeeded } from './lib/claude/sdk-loader.js';
 import { envInt, envString, envFlag } from './lib/common/platform.js';
 
@@ -293,6 +294,7 @@ export function mountStRoutes(router) {
     router.get('/status', safeRoute(handleStatus));
     router.get('/quota', safeRoute(handleQuota));
     router.get('/models', safeRoute((req, res) => handleModels(req, res, null)));
+    router.post('/gemini/context-budget', express.json({ limit: CONTEXT_PREVIEW_MAX_BYTES }), safeRoute(handleGeminiContextPreview));
     router.post('/gemini/session', express.json({ limit: '16kb' }), safeRoute(handleGeminiSession));
     router.post('/gemini/session/reset', express.json({ limit: '16kb' }), safeRoute((req, res) => handleGeminiSession(req, res, { reset: true })));
 }

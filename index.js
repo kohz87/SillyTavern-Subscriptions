@@ -36,7 +36,7 @@
 // listener, so other Custom endpoints are untouched. The defaults are
 // subscription-only for every provider; nothing here ever enables key billing.
 
-export const UI_VERSION = '3.4.2';
+export const UI_VERSION = '3.5.0';
 export const SETTINGS_VERSION = 5;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
@@ -76,7 +76,7 @@ export const defaultSettings = {
     claude: { backend: 'subscription', effort: 'auto', thinking: 'adaptive', identityMode: false, useResume: true, fastMode: false },
     codex: { backend: 'subscription', effort: 'auto', serviceTier: 'standard', reasoningSummary: 'auto', verbosity: 'default' },
     gemini: {
-        backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false,
+        backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false, contextMonitor: false,
         sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
         sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false,
     },
@@ -217,6 +217,7 @@ export function normalizeSettings(s) {
     g.sharedPool = asBool(g.sharedPool, false);
     g.diagnostics = asBool(g.diagnostics, false);
     g.canonicalContext = asBool(g.canonicalContext, false);
+    g.contextMonitor = asBool(g.contextMonitor, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
     s.notices = Array.isArray(s.notices) ? [...new Set(s.notices.filter((n) => NOTICE_IDS.includes(n)))] : [];
@@ -1089,12 +1090,120 @@ export function geminiSessionRows(session) {
         const uncached = Number.isSafeInteger(prompt) && Number.isSafeInteger(cached) && cached >= 0 && cached <= prompt
             ? prompt - cached : undefined;
         rows.push(['Last request uncached prompt tokens', sessionCount(uncached)]);
+        rows.push(['Last request cache read share', uncached !== undefined && prompt > 0 ? (100 * cached / prompt).toFixed(1) + '%' : 'Unavailable']);
         rows.push(['Last request completion tokens', sessionCount(session.lastUsage.completion_tokens)]);
         rows.push(['Last request reasoning tokens', sessionCount(session.lastUsage.completion_tokens_details?.reasoning_tokens)]);
     }
     if (session.usageSource) rows.push(['Usage source', sessionText(session.usageSource)]);
     if (session.usageWarning) rows.push(['Usage note', sessionText(session.usageWarning)]);
     return rows;
+}
+
+// Context preview is opt-in, same-origin and narrative-only. Never send a
+// user's prompt to the standalone listener as a diagnostic fallback.
+export const GEMINI_BUDGET_PREVIEW_MAX_BYTES = 1024 * 1024;
+
+export function geminiBudgetScopeKey(settings, context) {
+    const g = settings?.gemini;
+    if (settings?.enabled !== true || g?.contextMonitor !== true || g.sessionMode !== 'shared'
+        || !['subscription','auto'].includes(g.backend)) return null;
+    const scope = geminiSessionScope(settings, context);
+    return scope ? JSON.stringify([scope.session_id, scope.session_epoch, scope.session_pool === true,
+        settings.endpointBase, g.backend, g.effort]) : null;
+}
+
+/** Inspect the already-injected ready-event request; do not modify it. */
+export function geminiBudgetPreviewRequest(data, settings, context, yaml) {
+    const scopeKey = geminiBudgetScopeKey(settings, context);
+    if (!scopeKey || !data || data.chat_completion_source !== 'custom'
+        || !['normal','swipe','regenerate'].includes(data.type)
+        || !Array.isArray(data.messages) || data.messages.length === 0) return null;
+    const model = typeof data.model === 'string' ? data.model.trim() : '';
+    if (!/^(?:gemini|google\/gemini|models\/gemini)/i.test(model)) return null;
+    const base = parseEndpointBase(settings.endpointBase, { stripRoute: false });
+    const target = parseEndpointBase(data.custom_url, { stripRoute: false });
+    if (!base || !target || ![base, base + '/v1', base + '/gemini/v1']
+        .some(url => new URL(url).href === new URL(target).href)) return null;
+    const actual = readGeminiSessionConfig(data.custom_include_body, yaml);
+    const scope = geminiSessionScope(settings, context);
+    if (actual?.session_mode !== 'shared' || actual.workload !== 'narrative'
+        || actual.session_id !== scope.session_id || actual.session_epoch !== scope.session_epoch
+        || !['subscription','auto'].includes(actual.backend)) return null;
+    return { scopeKey, key: JSON.stringify([scopeKey,model]), body:{messages:data.messages} };
+}
+
+export async function fetchGeminiBudgetPreview(request, { sameOriginHeaders, fetchImpl = globalThis.fetch } = {}) {
+    const body = JSON.stringify(request.body);
+    if (new TextEncoder().encode(body).length > GEMINI_BUDGET_PREVIEW_MAX_BYTES) throw new Error('Preview input too large.');
+    const response = await fetchImpl(PLUGIN_ROUTE + '/gemini/context-budget', {
+        method:'POST', body, headers:{ ...sameOriginHeaders, 'Content-Type':'application/json' },
+        credentials:'same-origin', cache:'no-store', redirect:'error', signal:timeoutSignal(2000),
+    });
+    if (!response.ok) throw new Error('Context preview unavailable.');
+    const result = await response.json();
+    if (!geminiBudgetMeasurement(result?.budget)) throw new Error('Invalid context preview.');
+    return result.budget;
+}
+
+const budgetCount = value => Number.isSafeInteger(value) && value >= 0;
+const budgetSeverities = ['normal','warning','high','critical','blocked'];
+
+/** Validate all values used by the gauge; missing data is never a zero. */
+export function geminiBudgetMeasurement(budget) {
+    const p=budget?.sharedProjection, status=p?.budgetStatus;
+    if (!budgetCount(p?.unpartitionedBytes) || !budgetCount(p?.stdinLimitBytes) || !p.stdinLimitBytes
+        || !budgetSeverities.includes(status?.severity)
+        || !Number.isFinite(status.utilizationPct) || status.utilizationPct < 0
+        || p.headroomBytes !== p.stdinLimitBytes-p.unpartitionedBytes) return null;
+    return {bytes:p.unpartitionedBytes,limit:p.stdinLimitBytes,headroom:p.headroomBytes,
+        severity:status.severity,percent:p.unpartitionedBytes/p.stdinLimitBytes*100};
+}
+
+/** A comparison is valid only with the prior measured request in this runtime. */
+export function geminiBudgetTrend(previous, current, key) {
+    const measured=geminiBudgetMeasurement(current);
+    if(!measured)return null;
+    const comparable=previous?.key===key&&budgetCount(previous.bytes)&&budgetSeverities.includes(previous.severity);
+    return {key,bytes:measured.bytes,severity:measured.severity,
+        deltaBytes:comparable?measured.bytes-previous.bytes:null,
+        severityChanged:!comparable||previous.severity!==measured.severity};
+}
+
+export function geminiBudgetRows(budget, deltaBytes=null) {
+    const measured=geminiBudgetMeasurement(budget);
+    if(!measured)return [];
+    const kb=n=>budgetCount(n)?(n/1000).toFixed(2)+' KB':'Unavailable';
+    const total=(...positions)=>{
+        const values=positions.map(p=>budget.byPosition?.[p]?.textBytes);
+        return values.every(budgetCount)?kb(values.reduce((a,b)=>a+b,0)):'Unavailable';
+    };
+    return [
+        ['Projected Shared input',kb(measured.bytes)+' / '+kb(measured.limit)],
+        [measured.headroom>=0?'Remaining input headroom':'Over input guard',kb(Math.abs(measured.headroom))],
+        ['Change from previous preview',Number.isSafeInteger(deltaBytes)?(deltaBytes>0?'+':deltaBytes<0?'-':'')+kb(Math.abs(deltaBytes)):'Unavailable'],
+        ['Leading system text',total('leading_system')],
+        ['Later instruction text',total('in_history_instruction','after_last_assistant_instruction')],
+        ['Assistant history text',total('assistant')],
+        ['User message text',total('other_user','last_user')],
+        ['Exact repeated messages',sessionCount(budget.exactDuplicates?.repeatedMessages)],
+        ['MemoryBook / extension ownership','Not measured'],
+        ['Active native context size','Not measured by preview'],
+    ];
+}
+
+function renderGeminiBudgetPreview(box,budget,trend) {
+    const measured=geminiBudgetMeasurement(budget);
+    if(!measured){box.textContent='Context preview unavailable.';return;}
+    box.replaceChildren();
+    const tone=measured.severity==='normal'?'ok':measured.severity==='blocked'?'err':'warn';
+    box.append(row('Pre-submit preview',measured.severity.toUpperCase()+' · '+measured.percent.toFixed(1)+'%',tone));
+    const gauge=document.createElement('progress');
+    gauge.className='st-subs-context-progress';
+    gauge.max=measured.limit;
+    gauge.value=Math.min(measured.limit,measured.bytes);
+    gauge.setAttribute('aria-label','Projected Shared input budget');
+    box.append(gauge);
+    for(const [label,value] of geminiBudgetRows(budget,trend?.deltaBytes))box.append(row(label,value));
 }
 
 // ── Settings UI helpers ──
@@ -1246,6 +1355,8 @@ function boot() {
     let sessionGen = 0;
     let sessionInspected = false;
     let sessionResetBusy = false;
+    let budgetGen = 0;
+    let lastBudgetPreview = null;
     const sharedBlockedScopes = new Set();
     let disposeSharedMacro = null;
     let disposeSharedProfileBridge = null;
@@ -1258,13 +1369,55 @@ function boot() {
         return { ...current, chatMetadata: { ...current.chatMetadata, [GEMINI_SESSION_EPOCH_KEY]: null } };
     }
 
-    function onSettingsReady(data) {
+    function invalidateBudgetPreview(message = 'No narrative preview for the current configuration.') {
+        ++budgetGen;
+        lastBudgetPreview = null;
+        const box = document.getElementById('st_subs_gemini_context_budget');
+        if (box) {
+            box.removeAttribute('aria-busy');
+            box.textContent = message;
+        }
+    }
+
+    async function previewNarrativeBudget(data, settings, current) {
+        const request=geminiBudgetPreviewRequest(data,settings,current,yamlLib());
+        if(!request)return;
+        const box=document.getElementById('st_subs_gemini_context_budget');
+        if(!box)return;
+        const gen=++budgetGen;
+        const stillCurrent=()=>!disposed&&gen===budgetGen
+            &&geminiBudgetScopeKey(getSettings(),currentGeminiContext())===request.scopeKey;
+        box.textContent='Measuring assembled narrative input…';
+        box.setAttribute('aria-busy','true');
+        try {
+            const budget=await fetchGeminiBudgetPreview(request,{sameOriginHeaders:current.getRequestHeaders?.()});
+            if(!stillCurrent())return;
+            const trend=geminiBudgetTrend(lastBudgetPreview,budget,request.key);
+            renderGeminiBudgetPreview(box,budget,trend);
+            lastBudgetPreview=trend;
+            if(trend.severityChanged&&trend.severity!=='normal'){
+                const m=geminiBudgetMeasurement(budget);
+                toast?.warning?.('Shared context preview: '+m.percent.toFixed(1)+'% of the input guard. '
+                    +(m.severity==='blocked'?'The final backend request may be rejected.':'Check remaining headroom before more context accumulates.'),'Subscriptions');
+            }
+        } catch {
+            if(stillCurrent())box.textContent='Context preview unavailable. The existing backend input guard remains active.';
+        } finally {
+            if(gen===budgetGen)box.removeAttribute('aria-busy');
+        }
+    }
+
+    async function onSettingsReady(data) {
         try {
             if (disposed) return;
             const settings = getSettings();
-            injectRequestSettings(data, settings, currentGeminiContext(), yamlLib());
-        } catch (err) {
-            console.error(`${TAG} failed to inject settings`, err);
+            const current=currentGeminiContext();
+            const injected=injectRequestSettings(data, settings, current, yamlLib());
+            // This awaited event runs before ST submits the request. The
+            // optional preview must never cancel, rewrite, reroute or retry it.
+            if(injected)await previewNarrativeBudget(data,settings,current);
+        } catch {
+            console.warn(TAG+' settings injection or context preview unavailable');
         }
     }
 
@@ -1329,6 +1482,7 @@ function boot() {
         // A new epoch is independent of the old mapping. A request already in
         // flight can finish, but cannot reattach its conversation after reset.
         current.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = epoch;
+        invalidateBudgetPreview('Session reset. Awaiting the next narrative preview.');
         sharedBlockedScopes.delete(identity);
         try {
             await current.saveMetadata();
@@ -1351,6 +1505,7 @@ function boot() {
     }
 
     function onChatChanged() {
+        invalidateBudgetPreview('Chat changed. Awaiting the next narrative preview.');
         ++sessionGen;
         const box = document.getElementById('st_subs_gemini_session');
         if (box) {
@@ -1365,6 +1520,7 @@ function boot() {
         const current = globalThis.SillyTavern.getContext();
         const change = rotateGeminiSharedEpoch(getSettings(), current);
         if (!change) return;
+        invalidateBudgetPreview('History changed. Awaiting the next narrative preview.');
         ++sessionGen;
         const box = document.getElementById('st_subs_gemini_session');
         box?.removeAttribute('aria-busy');
@@ -1527,12 +1683,13 @@ function boot() {
             endpointInput.setAttribute('aria-invalid', parsed === null ? 'true' : 'false');
             if (parsed === null) return; // keep the last valid value
             settings.endpointBase = parsed;
+            invalidateBudgetPreview();
             saveSettingsDebounced();
             endpointPreview.textContent = `Endpoint: ${endpointFor(settings)}`;
         });
         content.append(endpointLabel, endpointInput, endpointHelp);
 
-        content.append(makeCheckboxRow('Enabled (inject these settings into requests to the proxy)', 'stSubsEnabled', settings.enabled, (v) => { settings.enabled = v; saveSettingsDebounced(); if (sessionInspected) void refreshGeminiSession(); }));
+        content.append(makeCheckboxRow('Enabled (inject these settings into requests to the proxy)', 'stSubsEnabled', settings.enabled, (v) => { settings.enabled = v; invalidateBudgetPreview(); saveSettingsDebounced(); if (sessionInspected) void refreshGeminiSession(); }));
         content.append(makeCheckboxRow('Show reasoning (collapsible thinking box, all providers)', 'stSubsShowReasoning', settings.showReasoning, (v) => { settings.showReasoning = v; saveSettingsDebounced(); }));
         content.append(makeHelp(
             'Display toggle only — it does not change whether a model thinks. ON: thinking summaries stream into SillyTavern\'s ' +
@@ -1631,7 +1788,7 @@ function boot() {
         // ── Gemini ──
         const gemini = makeDrawer(content, 'Gemini — Google Antigravity', 'gemini');
         {
-            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); onBackendChange(); if (sessionInspected) void refreshGeminiSession(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
+            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); invalidateBudgetPreview(); onBackendChange(); if (sessionInspected) void refreshGeminiSession(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
             gemini.append(l, s);
             gemini.append(makeHelp(
                 'Subscription runs agy on your Google sign-in. If agy\'s own settings.json routes it to a Gemini API key or a ' +
@@ -1642,7 +1799,7 @@ function boot() {
                 'for a compatible relay); a key typed into SillyTavern\'s Custom API key field goes to Google unless ' +
                 'ST_SUBSCRIPTIONS_GEMINI_BASE_URL is set.',
             ));
-            const [el2, es] = makeSelectRow('Reasoning effort', 'stSubsGeminiEffort', GEMINI_EFFORTS, settings.gemini.effort, (v) => { settings.gemini.effort = oneOf(GEMINI_EFFORTS, v, 'auto'); saveSettingsDebounced(); }, { auto: 'Auto (from the model name, e.g. …-high)', low: 'Low (fastest)', medium: 'Medium', high: 'High (deepest)' });
+            const [el2, es] = makeSelectRow('Reasoning effort', 'stSubsGeminiEffort', GEMINI_EFFORTS, settings.gemini.effort, (v) => { settings.gemini.effort = oneOf(GEMINI_EFFORTS, v, 'auto'); invalidateBudgetPreview(); saveSettingsDebounced(); }, { auto: 'Auto (from the model name, e.g. …-high)', low: 'Low (fastest)', medium: 'Medium', high: 'High (deepest)' });
             gemini.append(el2, es);
             gemini.append(makeHelp('Antigravity encodes effort in the model id (gemini-3.8-flash-high). Setting it here overrides that suffix where the model offers the level — Gemini 3.1 Pro has High and Low only; an unavailable level is rejected with the list of real ones.'));
 
@@ -1654,6 +1811,7 @@ function boot() {
 
             const [sessionLabel, sessionSelect] = makeSelectRow('Native chat sessions', 'stSubsGeminiSessionMode', GEMINI_SESSION_MODES, settings.gemini.sessionMode, (v) => {
                 settings.gemini.sessionMode = oneOf(GEMINI_SESSION_MODES, v, 'stateless');
+                invalidateBudgetPreview();
                 updateSessionControls();
                 saveSettingsDebounced();
                 void refreshGeminiSession();
@@ -1700,6 +1858,7 @@ function boot() {
             ));
             sharedControls.append(makeCheckboxRow('Pool Shared sessions by resolved model/runtime', 'stSubsGeminiSharedPool', settings.gemini.sharedPool === true, (v) => {
                 settings.gemini.sharedPool = v;
+                invalidateBudgetPreview();
                 saveSettingsDebounced();
                 void refreshGeminiSession();
             }));
@@ -1769,6 +1928,18 @@ function boot() {
                 saveSettingsDebounced();
             }));
 
+            gemini.append(makeCheckboxRow('Preview Shared narrative context budget', 'stSubsGeminiContextMonitor', settings.gemini.contextMonitor, (v) => {
+                settings.gemini.contextMonitor=v;
+                invalidateBudgetPreview(v?'Awaiting the next supported narrative request.':'Context preview is off.');
+                saveSettingsDebounced();
+            }));
+            gemini.append(makeHelp('Opt-in, zero model calls. Before a normal Shared narrative request, measure its assembled browser messages on this SillyTavern server using the same folding rules as the backend. Adds one same-origin POST (up to a two-second timeout); no standalone fallback, saved prompt, or generation changes. The final backend request may differ. Warnings do not block generation.'));
+            const budgetBox=el('div','st-subs-session-box',settings.gemini.contextMonitor?'Awaiting the next supported narrative request.':'Context preview is off.');
+            budgetBox.id='st_subs_gemini_context_budget';
+            budgetBox.setAttribute('aria-live','polite');
+            gemini.append(el('b',null,'Shared narrative input budget'),budgetBox);
+            gemini.append(makeHelp('Last measured preview, not a live counter while editing. Changes compare consecutive previews for the same chat, epoch, and model in this tab. Cached tokens and submitted session bytes appear separately below. Neither is the 180 KB single-message budget.'));
+
             const sessionHeader = el('div', 'st-subs-session-controls');
             sessionHeader.append(el('b', null, 'Current chat session'));
             const sessionRefresh = makeButton('st-subs-session-button', 'Refresh', 'Refresh the current Gemini session');
@@ -1834,6 +2005,8 @@ function boot() {
 
     self.dispose = () => {
         disposed = true;
+        ++budgetGen;
+        lastBudgetPreview=null;
         try { eventSource.removeListener?.(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady); } catch { /* ignore */ }
         try { if (eventTypes.CHAT_CHANGED) eventSource.removeListener?.(eventTypes.CHAT_CHANGED, onChatChanged); } catch { /* ignore */ }
         try { if (eventTypes.GENERATION_ENDED) eventSource.removeListener?.(eventTypes.GENERATION_ENDED, onGenerationEnded); } catch { /* ignore */ }

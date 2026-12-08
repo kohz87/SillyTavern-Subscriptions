@@ -249,3 +249,42 @@ test('Shared Pool session HTTP inspection and reset are scoped to the chat and e
         assert.equal(manager.inspect({ ...identity, sessionId: 'other-chat' }).conversationId, 'other');
     });
 });
+
+test('same-origin Shared preview measures the exact supplied text projection without touching session state', async()=>{
+    const app=express();
+    app.use(express.json({limit:'2mb'}));
+    app.use((req,res,next)=>req.headers['x-csrf-token']==='st-test-token'?next():res.sendStatus(403));
+    const router=express.Router();
+    mountStRoutes(router);
+    app.use('/api/plugins/subscriptions',router);
+    await withApi(async({request,manager})=>{
+        const path='/api/plugins/subscriptions/gemini/context-budget';
+        const headers={'x-csrf-token':'st-test-token'};
+        await establish(manager);
+        const before=manager.inspect(identity);
+        assert.equal((await request(path,{body:{messages}})).status,403);
+        const res=await request(path,{headers,body:{messages}});
+        assert.equal(res.status,200);
+        assert.equal(res.headers.get('cache-control'),'no-store');
+        const result=await res.json();
+        assert.equal(result.budget.sharedProjection.preflight,'accepted');
+        assert.equal(result.budget.sharedProjection.stdinLimitBytes,180000);
+        for(const m of messages)assert.ok(!JSON.stringify(result).includes(m.content));
+        const oversized=await request(path,{headers,body:{messages:[{role:'user',content:'x'.repeat(200000)}]}});
+        assert.equal(oversized.status,200);
+        assert.equal((await oversized.json()).budget.sharedProjection.budgetStatus.severity,'blocked');
+        for(const body of [{messages:[]},{messages:[{content:'secret'}]},{messages,api_key:'secret'}]){
+            const bad=await request(path,{headers,body});
+            assert.equal(bad.status,400);
+            assert.ok(!(await bad.text()).includes('secret'));
+        }
+        assert.equal((await request(path,{headers,body:{messages:[{role:'user',content:'x'.repeat(1100000)}]}})).status,413);
+        assert.deepEqual(manager.inspect(identity),before);
+    },app);
+});
+
+test('prompt preview is not exposed on the standalone listener',async()=>{
+    await withApi(async({request})=>{
+        assert.equal((await request('/gemini/context-budget',{body:{messages}})).status,404);
+    });
+});

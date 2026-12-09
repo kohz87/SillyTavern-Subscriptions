@@ -392,7 +392,8 @@ test('end to end: with Append mode on, turn 2 resumes the same agy conversation 
     rmSync(logFile, { force: true });
     const s = panel();
     assert.equal(s.gemini.appendMode, true, 'append mode defaults on');
-    assert.equal(s.gemini.appendRestore, true, 'restore defaults on');
+    assert.equal(s.gemini.appendRestore, false, 'restore defaults off');
+    s.gemini.appendRestore = true;
     const a = await stTurn(s, turn1);
     assert.equal(a.settings.gemini.appendMode, true);
     assert.equal(a.settings.gemini.appendRestore, true);

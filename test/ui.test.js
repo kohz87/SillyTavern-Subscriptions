@@ -291,15 +291,15 @@ const chatContext = (overrides = {}) => ({
 });
 const appendSettings = () => {
     const s = fresh();
-    Object.assign(s.gemini, { clientId: CLIENT_A });
+    Object.assign(s.gemini, { clientId: CLIENT_A, appendRestore: true });
     return s;
 };
 const geminiOf = (request) => JSON.parse(request.custom_include_body).subscriptions.gemini;
 
-test('Gemini settings: append mode and restore default on; settings of the removed session modes are dropped', () => {
+test('Gemini settings: append mode defaults on, restore off; settings of the removed session modes are dropped', () => {
     for (const s of [fresh(), loadSettings({ subscriptions: { settingsVersion: 3, gemini: { effort: 'high' } } })]) {
         assert.equal(s.gemini.appendMode, true);
-        assert.equal(s.gemini.appendRestore, true);
+        assert.equal(s.gemini.appendRestore, false);
         assert.equal(s.gemini.clientId, '');
     }
     const old = normalizeSettings({ gemini: {
@@ -311,7 +311,13 @@ test('Gemini settings: append mode and restore default on; settings of the remov
         'contextMonitor', 'memoryPressure', 'sharedTtlMinutes', 'sharedMaxTurns']) assert.equal(key in old.gemini, false, key);
     assert.equal(old.gemini.clientId, CLIENT_A);
     assert.equal(old.gemini.appendMode, false);
-    assert.equal(old.gemini.appendRestore, true, 'a non-boolean falls back to the default');
+    assert.equal(old.gemini.appendRestore, false, 'a non-boolean falls back to the default');
+    // Saved before restore became opt-in: turned off once, then the user's choice sticks.
+    const v5 = loadSettings({ subscriptions: { settingsVersion: 5, gemini: { appendMode: true, appendRestore: true } } });
+    assert.equal(v5.gemini.appendRestore, false);
+    assert.equal(v5.settingsVersion, SETTINGS_VERSION);
+    const v6 = loadSettings({ subscriptions: { settingsVersion: SETTINGS_VERSION, gemini: { appendRestore: true } } });
+    assert.equal(v6.gemini.appendRestore, true, 'opting back in is kept');
     assert.equal(normalizeSettings({ gemini: { clientId: 'shared' } }).gemini.clientId, '');
 });
 

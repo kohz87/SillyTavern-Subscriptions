@@ -37,7 +37,7 @@
 // subscription-only for every provider; nothing here ever enables key billing.
 
 export const UI_VERSION = '3.6.1';
-export const SETTINGS_VERSION = 5;
+export const SETTINGS_VERSION = 6;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
 const MODULE = 'subscriptions';
@@ -76,7 +76,7 @@ export const defaultSettings = {
     codex: { backend: 'subscription', effort: 'auto', serviceTier: 'standard', reasoningSummary: 'auto', verbosity: 'default' },
     gemini: {
         backend: 'subscription', effort: 'auto', canonicalContext: false, clientId: '',
-        appendMode: true, appendRestore: true,
+        appendMode: true, appendRestore: false,
     },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
@@ -214,7 +214,7 @@ export function normalizeSettings(s) {
     for (const key of GEMINI_REMOVED_KEYS) delete g[key];
     g.canonicalContext = asBool(g.canonicalContext, false);
     g.appendMode = asBool(g.appendMode, true);
-    g.appendRestore = asBool(g.appendRestore, true);
+    g.appendRestore = asBool(g.appendRestore, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
     s.notices = Array.isArray(s.notices) ? [...new Set(s.notices.filter((n) => NOTICE_IDS.includes(n)))] : [];
@@ -235,6 +235,9 @@ export function upgradeSettings(s) {
         addNotice(s, 'customKeyPlaceholder');
         if (s.claude.fastMode) addNotice(s, 'fastModeCost');
     }
+    // 3.7.x: restore on reroll and swipe became opt-in. It copies Antigravity's
+    // own conversation files, which is outside the harness's supported interfaces.
+    if (s.settingsVersion < 6) s.gemini.appendRestore = false;
     s.settingsVersion = Math.max(s.settingsVersion, SETTINGS_VERSION);
     return s;
 }
@@ -1591,7 +1594,7 @@ function boot() {
             }));
             appendControls.append(makeHelp('Keeps one Antigravity conversation per chat and sends only the new part of each turn while the earlier prompt is unchanged, so most of it is read from cache. A changed system prompt (for example a new memory), an edited message, a long pause or a long conversation starts a fresh one automatically.'));
             restoreRow.hidden = settings.gemini.appendMode !== true;
-            restoreRow.append(makeHelp('Saves the conversation after each reply (a private copy in the plugin\'s .runtime folder), so a reroll, a swipe or going back to an earlier swipe continues from the matching point instead of resending everything.'));
+            restoreRow.append(makeHelp('Off by default. Saves the conversation after each reply (a private copy of Antigravity\'s own conversation files in the plugin\'s .runtime folder), so a reroll, a swipe or going back to an earlier swipe continues from the matching point instead of resending everything. Copying those files is outside Antigravity\'s supported interfaces.'));
             appendControls.append(restoreRow);
             config.append(appendControls);
 

@@ -760,7 +760,11 @@ test('runCodexChat subscription: API-key login is refused, ChatGPT login streams
         assert.equal(sseText(res), 'mock reply');
         const start = requests().find((r) => r.method === 'thread/start');
         assert.equal(start.params.modelProvider, 'openai');
-        assert.ok(requests().some((r) => r.method === 'thread/unsubscribe'));
+        // The thread is released without waiting (chat.js release()), so the
+        // mock may record thread/unsubscribe a moment after the reply ends.
+        const released = () => requests().some((r) => r.method === 'thread/unsubscribe');
+        for (let i = 0; i < 100 && !released(); i++) await new Promise((r) => setTimeout(r, 20));
+        assert.ok(released(), 'the thread is released');
     });
     await withMock({ instructionSources: ['/x/AGENTS.md'] }, async () => {
         const { res, writer } = makeWriter({ stream: false });

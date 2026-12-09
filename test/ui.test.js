@@ -22,8 +22,8 @@ import {
     UI_VERSION, SETTINGS_VERSION, DEFAULT_BASE, defaultSettings,
     loadSettings, normalizeSettings, parseEndpointBase, endpointFor, isOurEndpoint,
     buildSubscriptionsBlock, mergeIncludeBody, stripBlocks, connect,
-    buildGeminiSessionOptions, geminiChatIdentity, geminiSessionScope, readGeminiSessionConfig,
-    injectRequestSettings, createGeminiSessionNonce, geminiSessionRows, GEMINI_SESSION_EPOCH_KEY,
+    geminiChatIdentity, readGeminiSessionConfig,
+    injectRequestSettings, createGeminiSessionNonce,
     providerReadiness, subscriptionInfo, apiInfo, shouldDeepProbe,
     windowLabel, formatMoney, extraUsageText, compareVersions, duplicateDecision, extensionFolder,
     CODEX_EFFORTS,
@@ -281,7 +281,7 @@ test('buildSubscriptionsBlock re-validates values it was handed', () => {
     assert.deepEqual(b.gemini, { backend: 'subscription' });
 });
 
-// ── Native Gemini session isolation ──
+// ── Gemini chat identity and append mode ──
 
 const CLIENT_A = '12345678-1234-4567-8123-123456789abc';
 const CLIENT_B = '87654321-4321-4765-8321-cba987654321';
@@ -289,24 +289,36 @@ const chatContext = (overrides = {}) => ({
     chatId: 'Alice - 2026-12-03', characterId: 0, groupId: null,
     characters: [{ avatar: 'Alice.png' }], chatMetadata: {}, ...overrides,
 });
-const sessionSettings = () => {
+const appendSettings = () => {
     const s = fresh();
-    Object.assign(s.gemini, { sessionMode: 'adaptive', clientId: CLIENT_A });
+    Object.assign(s.gemini, { clientId: CLIENT_A, appendRestore: true });
     return s;
 };
+const geminiOf = (request) => JSON.parse(request.custom_include_body).subscriptions.gemini;
 
-test('Gemini settings migrate without opting old or fresh installations into sessions', () => {
+test('Gemini settings: append mode defaults on, restore off; settings of the removed session modes are dropped', () => {
     for (const s of [fresh(), loadSettings({ subscriptions: { settingsVersion: 3, gemini: { effort: 'high' } } })]) {
-        assert.equal(s.gemini.sessionMode, 'stateless');
-        assert.equal(s.gemini.sessionTtlMinutes, 360);
-        assert.equal(s.gemini.diagnostics, false);
+        assert.equal(s.gemini.appendMode, true);
+        assert.equal(s.gemini.appendRestore, false);
         assert.equal(s.gemini.clientId, '');
     }
-    const s = normalizeSettings({ gemini: { sessionMode: 'adaptive', sessionTtlMinutes: '60', diagnostics: 'yes', clientId: 'shared' } });
-    assert.equal(s.gemini.sessionMode, 'adaptive');
-    assert.equal(s.gemini.sessionTtlMinutes, 360);
-    assert.equal(s.gemini.diagnostics, false);
-    assert.equal(s.gemini.clientId, '');
+    const old = normalizeSettings({ gemini: {
+        sessionMode: 'shared', sessionTtlMinutes: 60, sharedPool: true, exactNarrative: true, partitionedSnapshot: true,
+        diagnostics: true, contextMonitor: true, memoryPressure: true, sharedTtlMinutes: 30, sharedMaxTurns: 32,
+        clientId: CLIENT_A, appendMode: false, appendRestore: 'yes',
+    } });
+    for (const key of ['sessionMode', 'sessionTtlMinutes', 'sharedPool', 'exactNarrative', 'partitionedSnapshot', 'diagnostics',
+        'contextMonitor', 'memoryPressure', 'sharedTtlMinutes', 'sharedMaxTurns']) assert.equal(key in old.gemini, false, key);
+    assert.equal(old.gemini.clientId, CLIENT_A);
+    assert.equal(old.gemini.appendMode, false);
+    assert.equal(old.gemini.appendRestore, false, 'a non-boolean falls back to the default');
+    // Saved before restore became opt-in: turned off once, then the user's choice sticks.
+    const v5 = loadSettings({ subscriptions: { settingsVersion: 5, gemini: { appendMode: true, appendRestore: true } } });
+    assert.equal(v5.gemini.appendRestore, false);
+    assert.equal(v5.settingsVersion, SETTINGS_VERSION);
+    const v6 = loadSettings({ subscriptions: { settingsVersion: SETTINGS_VERSION, gemini: { appendRestore: true } } });
+    assert.equal(v6.gemini.appendRestore, true, 'opting back in is kept');
+    assert.equal(normalizeSettings({ gemini: { clientId: 'shared' } }).gemini.clientId, '');
 });
 
 test('Gemini identity separates users, characters, groups and actual chat files', () => {
@@ -322,59 +334,67 @@ test('Gemini identity separates users, characters, groups and actual chat files'
     assert.equal(geminiChatIdentity(chatContext({ chat: [{ mes: 'edited or hidden turn' }] }), CLIENT_A), id, 'the server compares history; frontend identity is not a transcript hash');
 });
 
-test('missing, malformed or overlong Gemini chat identity stays stateless', () => {
-    const s = sessionSettings();
-    for (const ctx of [
-        {}, chatContext({ chatId: undefined }), chatContext({ chatId: '' }),
-        chatContext({ chatId: 'x'.repeat(2048) }), chatContext({ characters: [] }),
-        chatContext({ characters: [{ name: 'Alice' }] }), chatContext({ groupId: {} }),
-        chatContext({ chatMetadata: { [GEMINI_SESSION_EPOCH_KEY]: {} } }),
-    ]) {
-        assert.equal(buildGeminiSessionOptions(s, { type: 'normal' }, ctx).session_mode, 'stateless');
-        assert.equal(buildGeminiSessionOptions(s, { type: 'normal' }, ctx).session_id, undefined);
+test('main-chat turns carry the chat identity and the append settings; other requests carry neither', () => {
+    const s = appendSettings();
+    const base = { chat_completion_source: 'custom', custom_url: endpointFor(s), custom_include_body: '{"top_k":20}' };
+    const id = geminiChatIdentity(chatContext(), CLIENT_A);
+    for (const type of ['normal', 'swipe', 'regenerate', 'continue']) {
+        const request = { ...base, type };
+        assert.equal(injectRequestSettings(request, s, chatContext(), jsonYaml), true);
+        assert.equal(JSON.parse(request.custom_include_body).top_k, 20);
+        const g = geminiOf(request);
+        assert.equal(g.diag_turn, type);
+        assert.equal(g.diag_chat, id);
+        assert.equal(g.append_mode, true);
+        assert.equal(g.append_restore, true);
+        assert.equal(g.session_mode, undefined, 'no session fields of the removed modes');
     }
-    assert.equal(geminiChatIdentity(chatContext(), 'shared'), null);
-    assert.equal(buildGeminiSessionOptions(fresh(), { type: 'normal' }, chatContext()).session_mode, 'stateless');
+    for (const type of ['quiet', 'impersonate', 'hidden', 'background', undefined, null, '']) {
+        const request = { ...base, type };
+        injectRequestSettings(request, s, chatContext(), jsonYaml);
+        const g = geminiOf(request);
+        assert.equal(g.diag_chat, undefined, String(type));
+        assert.equal(g.append_mode, undefined, String(type));
+    }
+    for (const ctx of [{}, chatContext({ chatId: '' }), chatContext({ chatId: 'x'.repeat(2048) }), chatContext({ characters: [] }), chatContext({ groupId: {} })]) {
+        const request = { ...base, type: 'normal' };
+        injectRequestSettings(request, s, ctx, jsonYaml);
+        assert.equal(geminiOf(request).append_mode, undefined, 'no reliable chat identity, no lane');
+    }
+    const other = { ...base, type: 'normal' };
+    injectRequestSettings(other, s, chatContext({ chatId: 'new-chat' }), jsonYaml);
+    assert.notEqual(geminiOf(other).diag_chat, id);
+
+    s.gemini.appendRestore = false;
+    let request = { ...base, type: 'normal' };
+    injectRequestSettings(request, s, chatContext(), jsonYaml);
+    assert.equal(geminiOf(request).append_mode, true);
+    assert.equal(geminiOf(request).append_restore, undefined);
+    s.gemini.appendMode = false;
+    request = { ...base, type: 'normal' };
+    injectRequestSettings(request, s, chatContext(), jsonYaml);
+    assert.equal(geminiOf(request).append_mode, undefined);
+    assert.equal(geminiOf(request).diag_chat, id, 'labels stay for the diagnostic log');
+    Object.assign(s.gemini, { appendMode: true, appendRestore: true, backend: 'api' });
+    request = { ...base, type: 'normal' };
+    injectRequestSettings(request, s, chatContext(), jsonYaml);
+    assert.equal(geminiOf(request).append_mode, undefined, 'the API backend has no append mode');
 });
 
-test('Gemini only tags supported main generation types as narrative', () => {
-    const s = sessionSettings();
-    for (const type of ['normal', 'swipe', 'regenerate']) {
-        const options = buildGeminiSessionOptions(s, { type }, chatContext());
-        assert.equal(options.session_mode, 'adaptive', type);
-        assert.equal(options.workload, 'narrative', type);
-        assert.equal(options.session_id, geminiChatIdentity(chatContext(), CLIENT_A));
-        assert.equal(options.session_epoch, '0');
+test('a request whose own Include Body carries Gemini session fields is left as an auxiliary request', () => {
+    const s = appendSettings();
+    const base = { chat_completion_source: 'custom', custom_url: endpointFor(s) };
+    const manual = { session_mode: 'stateless', workload: 'unspecified', effort: 'low' };
+    const profile = { ...base, type: 'normal', custom_include_body: JSON.stringify({ subscriptions: { gemini: manual } }) };
+    assert.equal(injectRequestSettings(profile, s, chatContext(), jsonYaml), true);
+    const g = geminiOf(profile);
+    assert.equal(g.diag_chat, undefined);
+    assert.equal(g.append_mode, undefined);
+    for (const other of [{ ...base, custom_url: 'http://another-host/v1' }, { ...base, chat_completion_source: 'openai' }]) {
+        const original = structuredClone(other);
+        assert.equal(injectRequestSettings(other, s, chatContext(), jsonYaml), false);
+        assert.deepEqual(other, original);
     }
-    for (const type of ['quiet', 'impersonate', 'continue', 'hidden', 'background', undefined, null, '']) {
-        const options = buildGeminiSessionOptions(s, { type }, chatContext());
-        assert.equal(options.session_mode, 'stateless', String(type));
-        assert.equal(options.workload, 'unspecified');
-        assert.equal(options.session_id, undefined);
-    }
-    assert.equal(buildGeminiSessionOptions(s, { type: 'normal', n: 2 }, chatContext()).session_mode, 'stateless', 'multiple alternatives do not share one native turn');
-    s.gemini.sessionMode = 'persistent';
-    assert.equal(buildGeminiSessionOptions(s, { type: 'normal' }, chatContext()).session_mode, 'persistent');
-    s.gemini.backend = 'api';
-    assert.equal(buildGeminiSessionOptions(s, { type: 'normal' }, chatContext()).session_mode, 'stateless');
-});
-
-test('explicit auxiliary sessions keep their own namespace and cannot borrow the narrative ID', () => {
-    const s = sessionSettings();
-    const manual = { session_mode: 'persistent', session_id: 'profile:NPC:chat-1', workload: 'npc-extraction', session_epoch: '2', session_ttl_minutes: 20, diagnostics: true };
-    for (const type of ['normal', 'quiet', undefined]) {
-        assert.deepEqual(buildGeminiSessionOptions(s, { type }, chatContext(), manual), manual);
-    }
-    for (const invalid of [
-        { session_mode: 'adaptive', workload: 'npc-extraction' },
-        { session_mode: 'adaptive', session_id: 'unsafe-no-workload' },
-        { session_mode: 'adaptive', session_id: 'task', workload: '' },
-        { session_mode: 'adaptive', session_id: 'task', workload: 'unspecified' },
-        { session_mode: 'bad', session_id: 'task', workload: 'npc-extraction' },
-    ]) assert.equal(buildGeminiSessionOptions(s, { type: 'normal' }, chatContext(), invalid).session_mode, 'stateless');
-    const staleNarrative = { ...manual, workload: 'narrative' };
-    assert.equal(buildGeminiSessionOptions(s, { type: 'normal' }, chatContext(), staleNarrative).session_id, geminiChatIdentity(chatContext(), CLIENT_A));
-    assert.equal(buildGeminiSessionOptions(s, { type: 'quiet' }, chatContext(), staleNarrative).session_mode, 'stateless');
 });
 
 test('original Include Body auxiliary settings are read using SillyTavern merge order', () => {
@@ -388,66 +408,11 @@ test('original Include Body auxiliary settings are read using SillyTavern merge 
     assert.deepEqual(readGeminiSessionConfig('{"gemini_subscription":{"session_id":"legacy","workload":"npc"},"subscriptions":{"gemini":{"session_mode":"adaptive"}}}', jsonYaml), { session_id: 'legacy', workload: 'npc', session_mode: 'adaptive' });
 });
 
-test('ready-event injection uses the current chat and isolates quiet calls without contaminating other profiles', () => {
-    const s = sessionSettings();
-    const base = { type: 'normal', chat_completion_source: 'custom', custom_url: endpointFor(s), custom_include_body: '{"top_k":20}' };
-    const request = { ...base };
-    assert.equal(injectRequestSettings(request, s, chatContext(), jsonYaml), true);
-    const body = JSON.parse(request.custom_include_body);
-    assert.equal(body.top_k, 20);
-    assert.equal(body.subscriptions.gemini.workload, 'narrative');
-    const first = body.subscriptions.gemini.session_id;
-    const next = { ...base };
-    injectRequestSettings(next, s, chatContext({ chatId: 'new-chat' }), jsonYaml);
-    assert.notEqual(JSON.parse(next.custom_include_body).subscriptions.gemini.session_id, first);
-    const quiet = { ...base, type: 'quiet', custom_include_body: request.custom_include_body };
-    injectRequestSettings(quiet, s, chatContext(), jsonYaml);
-    assert.equal(JSON.parse(quiet.custom_include_body).subscriptions.gemini.session_mode, 'stateless');
-    assert.equal(JSON.parse(quiet.custom_include_body).subscriptions.gemini.session_id, undefined);
-    for (const other of [{ ...base, custom_url: 'http://another-host/v1' }, { ...base, chat_completion_source: 'openai' }]) {
-        const original = structuredClone(other);
-        assert.equal(injectRequestSettings(other, s, chatContext(), jsonYaml), false);
-        assert.deepEqual(other, original);
-    }
-    const manual = { session_mode: 'adaptive', session_id: 'profile:aux', workload: 'npc-extraction' };
-    const profile = { ...base, type: 'quiet', custom_include_body: JSON.stringify({ subscriptions: { gemini: manual } }) };
-    injectRequestSettings(profile, s, chatContext(), jsonYaml);
-    assert.equal(JSON.parse(profile.custom_include_body).subscriptions.gemini.session_id, manual.session_id);
-    assert.equal(JSON.parse(profile.custom_include_body).subscriptions.gemini.workload, manual.workload);
-});
-
-test('chat epoch reset persists independently of history while separating the native session namespace', () => {
-    const settings = sessionSettings();
-    const ctx = chatContext();
-    const before = geminiSessionScope(settings, ctx);
-    ctx.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = CLIENT_B;
-    const after = geminiSessionScope(settings, ctx);
-    assert.equal(after.session_id, before.session_id);
-    assert.notEqual(after.session_epoch, before.session_epoch);
-    assert.deepEqual(geminiSessionScope(settings, JSON.parse(JSON.stringify(ctx))), after, 'saved metadata survives reload');
-});
-
 test('nonce generation works without secure-context WebCrypto helpers and has no weak fallback', () => {
     const nonce = createGeminiSessionNonce({}, { getRandomValues(bytes) { bytes.fill(1); return bytes; } });
     assert.match(nonce, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
     assert.equal(createGeminiSessionNonce({}, {}), null);
     assert.equal(createGeminiSessionNonce({ uuidv4: () => CLIENT_A }, {}), CLIENT_A);
-});
-
-test('session diagnostics distinguish unavailable telemetry, reported zero and raw CLI totals', () => {
-    assert.deepEqual(geminiSessionRows(null), []);
-    const sparse = Object.fromEntries(geminiSessionRows({ conversationId: 'native-id', state: 'ready', turnCount: 0 }));
-    assert.equal(sparse['CLI totals: cache read tokens'], 'Unavailable');
-    assert.equal(sparse['Completed turns'], '0');
-    const full = Object.fromEntries(geminiSessionRows({
-        conversationId: 'native-id', state: 'ready', expired: true,
-        cumulativeUsage: { input_tokens: 27820, cache_read_tokens: 42533, output_tokens: 163 },
-        lastUsage: { prompt_tokens: 2400, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 0 } },
-    }));
-    assert.equal(full['CLI totals: cache read tokens'], (42533).toLocaleString());
-    assert.equal(full['Last request cache read tokens'], '0');
-    assert.equal(full['Last request reasoning tokens'], 'Unavailable');
-    assert.match(full.State, /Expired/u);
 });
 
 // ── Include Body merge ──

@@ -607,7 +607,7 @@ test('installUiExtension respects ST_SUBSCRIPTIONS_NO_UI_INSTALL and a missing S
     }
 });
 
-test('ST-mounted health routes remain GET-only; session controls use scoped JSON POST', () => {
+test('ST-mounted health routes remain GET-only; the quota refresh uses a scoped JSON POST', () => {
     const routes = {};
     const posts = {};
     const router = {
@@ -618,7 +618,7 @@ test('ST-mounted health routes remain GET-only; session controls use scoped JSON
     mountStRoutes(router);
     assert.deepEqual(Object.keys(routes).sort(), ['/gemini/account', '/models', '/quota', '/status']);
     for (const h of Object.values(routes)) assert.equal(typeof h, 'function');
-    assert.deepEqual(Object.keys(posts).sort(), ['/gemini/context-budget', '/gemini/quota', '/gemini/session', '/gemini/session/reset']);
+    assert.deepEqual(Object.keys(posts).sort(), ['/gemini/quota']);
     for (const handlers of Object.values(posts)) {
         assert.equal(handlers.length, 2, 'scoped JSON parser then safe handler');
         assert.ok(handlers.every((h) => typeof h === 'function'));

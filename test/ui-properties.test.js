@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import { fc, check } from './property-helpers.js';
 import {
     defaultSettings, loadSettings, normalizeSettings, parseEndpointBase, endpointFor,
-    buildSubscriptionsBlock, mergeIncludeBody, buildGeminiSessionOptions,
-    geminiChatIdentity, geminiSessionScope, GEMINI_SESSION_EPOCH_KEY,
-    injectRequestSettings, compareVersions, pluginFetch, geminiSessionRows,
+    buildSubscriptionsBlock, mergeIncludeBody,
+    geminiChatIdentity, injectRequestSettings, compareVersions, pluginFetch,
 } from '../index.js';
 import { extractRequestSettings } from '../lib/settings.js';
 
@@ -34,7 +33,7 @@ const settingsArb = fc.record({
     gemini: fc.oneof(unusualJson, fc.record({ backend: option('subscription', 'api', 'auto'), effort: option('auto', 'low', 'medium', 'high') })),
 });
 const context = (chatId, avatar, clientId = '12345678-1234-4234-8234-123456789abc') => ({
-    settings: { ...clone(defaultSettings), gemini: { ...defaultSettings.gemini, clientId, sessionMode: 'adaptive' } },
+    settings: { ...clone(defaultSettings), gemini: { ...defaultSettings.gemini, clientId } },
     chat: { chatId, characterId: 0, characters: [{ avatar }], chatMetadata: {} },
 });
 
@@ -109,34 +108,29 @@ test('property UI-05: structural Include Body merge preserves all unrelated obje
     }));
 });
 
-test('property UI-06: chat/group/reset identities remain separate and input metadata remains unchanged', () => {
+test('property UI-06: chat/group identities remain separate and input metadata remains unchanged', () => {
     check(fc.property(safeName, safeName, safeName, (chatId, avatar, suffix) => {
         const { settings, chat } = context(chatId, avatar);
         const before = clone(chat);
         const identity = geminiChatIdentity(chat, settings.gemini.clientId);
         assert.notEqual(identity, geminiChatIdentity({ ...chat, chatId: chatId + suffix }, settings.gemini.clientId));
         assert.notEqual(identity, geminiChatIdentity({ ...chat, groupId: avatar }, settings.gemini.clientId));
-        const old = geminiSessionScope(settings, chat);
-        const reset = geminiSessionScope(settings, { ...chat, chatMetadata: { [GEMINI_SESSION_EPOCH_KEY]: suffix } });
-        assert.equal(reset.session_id, old.session_id);
-        assert.notEqual(reset.session_epoch, old.session_epoch);
         assert.deepEqual(chat, before);
     }));
 });
 
-test('property UI-07: unrelated connections and non-narrative request types cannot inherit narrative sessions', () => {
-    check(fc.property(safeName, fc.string(), fc.constantFrom('quiet', 'continue', 'impersonate', '', 'unknown'), (id, text, type) => {
+test('property UI-07: unrelated connections and non-main request types never get the chat identity or append mode', () => {
+    check(fc.property(safeName, fc.string(), fc.constantFrom('quiet', 'impersonate', '', 'unknown'), (id, text, type) => {
         const { settings, chat } = context(id, 'character.png');
-        assert.equal(buildGeminiSessionOptions(settings, { type }, chat).session_mode, 'stateless');
+        const own = { chat_completion_source: 'custom', custom_url: endpointFor(settings), custom_include_body: '', type };
+        assert.equal(injectRequestSettings(own, settings, chat, jsonYaml), true);
+        const g = JSON.parse(own.custom_include_body).subscriptions.gemini;
+        assert.equal(g.diag_chat, undefined);
+        assert.equal(g.append_mode, undefined);
         const data = { chat_completion_source: 'custom', custom_url: 'https://other.example/v1', custom_include_body: text, type: 'normal' };
         const before = clone(data);
         assert.equal(injectRequestSettings(data, settings, chat, jsonYaml), false);
         assert.deepEqual(data, before);
-        const auxiliary = buildGeminiSessionOptions(settings, { type }, chat, {
-            session_mode: 'adaptive', session_id: id, workload: 'npc-state', session_epoch: '0',
-        });
-        assert.equal(auxiliary.session_id, id);
-        assert.equal(auxiliary.workload, 'npc-state');
     }));
 });
 
@@ -170,13 +164,6 @@ test('property UI-09: fallback is bounded, never bypasses auth denial, and never
             assert.notEqual(calls[0].request.signal, calls[1].request.signal);
         }
     }), { numRuns: 100 });
-});
-
-test('property UI-10: malformed diagnostic metadata never coerces objects into dates', () => {
-    check(fc.property(unusualJson, (value) => {
-        const rows = geminiSessionRows({ createdAt: value, updatedAt: value, expiresAt: value });
-        assert.ok(rows.every(([label, text]) => typeof label === 'string' && typeof text === 'string'));
-    }));
 });
 
 test('property UI-11: unified settings override legacy fields without discarding unrelated legacy options', () => {

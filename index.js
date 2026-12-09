@@ -37,7 +37,7 @@
 // subscription-only for every provider; nothing here ever enables key billing.
 
 export const UI_VERSION = '3.6.1';
-export const SETTINGS_VERSION = 5;
+export const SETTINGS_VERSION = 6;
 export const DEFAULT_BASE = 'http://127.0.0.1:8901';
 
 const MODULE = 'subscriptions';
@@ -57,16 +57,15 @@ export const CODEX_TIERS = ['standard', 'priority', 'ultrafast'];
 export const CODEX_SUMMARIES = ['auto', 'concise', 'detailed', 'none'];
 export const CODEX_VERBOSITY = ['default', 'low', 'medium', 'high'];
 export const GEMINI_EFFORTS = ['auto', 'low', 'medium', 'high'];
-export const GEMINI_SESSION_MODES = ['stateless', 'adaptive', 'persistent', 'shared'];
-export const GEMINI_SESSION_TTL_MINUTES = 360;
-export const GEMINI_SHARED_TTL_MINUTES = 30;
-export const GEMINI_SHARED_MAX_TURNS = 32;
-export const GEMINI_SESSION_EPOCH_KEY = 'subscriptions_gemini_session_epoch';
+// Saved presets from the removed Shared mode may still contain {{subscriptions_gemini_shared}}
+// in their Include Body; it now expands to plain (stateless) Gemini settings.
 export const GEMINI_SHARED_MACRO = 'subscriptions_gemini_shared';
-export const GEMINI_SHARED_PROFILE_BODY = `subscriptions:\n  provider: gemini\n  gemini: {{${GEMINI_SHARED_MACRO}}}`;
 
 // One-time panel notices (dismissible, persisted until dismissed).
 export const NOTICE_IDS = ['customKeyPlaceholder', 'fastModeCost'];
+
+const GEMINI_REMOVED_KEYS = ['sessionMode', 'sessionTtlMinutes', 'sharedTtlMinutes', 'sharedMaxTurns', 'sharedPool',
+    'exactNarrative', 'partitionedSnapshot', 'diagnostics', 'contextMonitor', 'memoryPressure'];
 
 export const defaultSettings = {
     enabled: true,
@@ -76,9 +75,8 @@ export const defaultSettings = {
     claude: { backend: 'subscription', effort: 'auto', thinking: 'adaptive', identityMode: false, useResume: true, fastMode: false },
     codex: { backend: 'subscription', effort: 'auto', serviceTier: 'standard', reasoningSummary: 'auto', verbosity: 'default' },
     gemini: {
-        backend: 'subscription', effort: 'auto', sessionMode: 'stateless', canonicalContext: false, contextMonitor: false, memoryPressure: false,
-        sessionTtlMinutes: GEMINI_SESSION_TTL_MINUTES, diagnostics: false, clientId: '',
-        sharedTtlMinutes: GEMINI_SHARED_TTL_MINUTES, sharedMaxTurns: GEMINI_SHARED_MAX_TURNS, sharedPool: false, exactNarrative: false, partitionedSnapshot: false,
+        backend: 'subscription', effort: 'auto', canonicalContext: false, clientId: '',
+        appendMode: true, appendRestore: false,
     },
     notices: [],
     settingsVersion: SETTINGS_VERSION,
@@ -94,9 +92,11 @@ const str = (v) => (typeof v === 'string' && v.trim() ? v : undefined);
 const triState = (v) => (v === true ? true : (v === false ? false : null));
 const sessionString = (v, maxLength) => typeof v === 'string' && v.trim().length > 0
     && v.length <= maxLength && !/[\u0000-\u001f\u007f]/u.test(v) ? v : undefined;
-const sessionTtl = (v, fallback = GEMINI_SESSION_TTL_MINUTES) => Number.isInteger(v) && v >= 1 && v <= 10080 ? v : fallback;
-const sharedTtl = (v) => sessionTtl(v, GEMINI_SHARED_TTL_MINUTES);
-const sharedMaxTurns = (v) => Number.isInteger(v) && v >= 2 && v <= 200 ? v : GEMINI_SHARED_MAX_TURNS;
+const sessionDate = (value) => {
+    if (typeof value !== 'number' && typeof value !== 'string') return 'Unavailable';
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Unavailable';
+};
 const sessionNonce = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(v) ? v : undefined;
 
 // One provider-field contract serves persisted settings and request injection.
@@ -210,17 +210,11 @@ export function normalizeSettings(s) {
     s.endpointBase = parseEndpointBase(s.endpointBase, { stripRoute: false }) ?? DEFAULT_BASE;
 
     const g = s.gemini;
-    g.sessionMode = oneOf(GEMINI_SESSION_MODES, g.sessionMode, 'stateless');
-    g.sessionTtlMinutes = sessionTtl(g.sessionTtlMinutes);
-    g.sharedTtlMinutes = sharedTtl(g.sharedTtlMinutes);
-    g.sharedMaxTurns = sharedMaxTurns(g.sharedMaxTurns);
-    g.sharedPool = asBool(g.sharedPool, false);
-    g.exactNarrative = asBool(g.exactNarrative, false);
-    g.partitionedSnapshot = !g.exactNarrative && asBool(g.partitionedSnapshot, false);
-    g.diagnostics = asBool(g.diagnostics, false);
+    // Settings of the removed native-session modes, Shared Pool and context preview.
+    for (const key of GEMINI_REMOVED_KEYS) delete g[key];
     g.canonicalContext = asBool(g.canonicalContext, false);
-    g.contextMonitor = asBool(g.contextMonitor, false);
-    g.memoryPressure = asBool(g.memoryPressure, false);
+    g.appendMode = asBool(g.appendMode, true);
+    g.appendRestore = asBool(g.appendRestore, false);
     g.clientId = sessionNonce(g.clientId) ?? '';
 
     s.notices = Array.isArray(s.notices) ? [...new Set(s.notices.filter((n) => NOTICE_IDS.includes(n)))] : [];
@@ -241,6 +235,9 @@ export function upgradeSettings(s) {
         addNotice(s, 'customKeyPlaceholder');
         if (s.claude.fastMode) addNotice(s, 'fastModeCost');
     }
+    // 3.7.x: restore on reroll and swipe became opt-in. It copies Antigravity's
+    // own conversation files, which is outside the harness's supported interfaces.
+    if (s.settingsVersion < 6) s.gemini.appendRestore = false;
     s.settingsVersion = Math.max(s.settingsVersion, SETTINGS_VERSION);
     return s;
 }
@@ -361,34 +358,19 @@ export function geminiChatIdentity(context, clientId) {
     return identity.length <= 2048 ? identity : null;
 }
 
-export function geminiSessionScope(settings, context) {
-    const identity = geminiChatIdentity(context, settings?.gemini?.clientId);
-    const rawEpoch = context?.chatMetadata?.[GEMINI_SESSION_EPOCH_KEY];
-    const epoch = rawEpoch === undefined ? '0' : sessionString(rawEpoch, 96);
-    return identity && epoch ? {
-        session_id: identity, workload: 'narrative', session_epoch: epoch,
-        ...(settings?.gemini?.sessionMode === 'shared' ? { session_mode: 'shared',
-            ...(settings.gemini.sharedPool === true ? { session_pool: true } : {}) } : {}),
-    } : null;
-}
-
 /**
- * A saved auxiliary preset opts in through this macro. The profile bridge
- * expands it before Connection Manager preset conversion, which can bypass
- * the main ready event. Read the current chat on EVERY expansion.
+ * Presets saved for the removed Shared mode use this macro in their Include
+ * Body. It expands to the panel's Gemini backend and effort as a plain
+ * (stateless) request, so those presets keep working unchanged. The profile
+ * bridge expands it before Connection Manager preset conversion, which can
+ * bypass the main ready event.
  */
-export function buildGeminiSharedMacro(settings, context) {
+export function buildGeminiSharedMacro(settings, _context) {
     const g = isPlainObject(settings?.gemini) ? settings.gemini : {};
-    const scope = geminiSessionScope(settings, context);
-    const enabled = settings?.enabled === true && g.sessionMode === 'shared'
-        && ['subscription', 'auto'].includes(g.backend) && scope;
     const config = {
         ...providerSettings('gemini', g, true),
         ...(g.backend === 'api' && g.canonicalContext === true ? { canonical_context: true } : {}),
-        ...(enabled ? {
-            ...scope, workload: 'extension', session_ttl_minutes: sharedTtl(g.sharedTtlMinutes),
-            session_max_turns: sharedMaxTurns(g.sharedMaxTurns), diagnostics: g.diagnostics === true,
-        } : { session_mode: 'stateless', workload: 'unspecified' }),
+        session_mode: 'stateless', workload: 'unspecified',
     };
     // Older ST macro engines run built-ins AFTER extension macros. Escape
     // braces inside JSON strings so a chat named "{{date}}" cannot be expanded
@@ -405,7 +387,7 @@ export function registerGeminiSharedMacro(context, getSettings, getContext) {
     context.registerMacro(GEMINI_SHARED_MACRO, () => disposed
         ? '{"session_mode":"stateless","workload":"unspecified"}'
         : buildGeminiSharedMacro(getSettings(), getContext()),
-    'Subscriptions Shared session settings for the current saved chat');
+    'Subscriptions Gemini settings for saved auxiliary presets');
     return () => {
         if (disposed) return;
         disposed = true;
@@ -458,10 +440,7 @@ export function installGeminiSharedProfileBridge(service, getSettings, getContex
             try {
                 const settings = getSettings();
                 const next = prepareGeminiSharedProfileRequest(args[0], args[1], settings, getContext());
-                if (next !== args[0]) {
-                    args[0] = next;
-                    if (settings.gemini?.diagnostics === true) console.log(TAG + ' auxiliary Shared macro expanded');
-                }
+                if (next !== args[0]) args[0] = next;
             } catch {
                 // Do not print preset content, prompt, identity or credentials.
                 console.warn(TAG + ' could not expand auxiliary Shared macro; forwarding original request');
@@ -475,24 +454,6 @@ export function installGeminiSharedProfileBridge(service, getSettings, getContex
         disposed = true;
         if (service.processRequest === wrapped) service.processRequest = original;
     };
-}
-
-/** Rotate synchronously so an immediately following auxiliary task sees the reset. */
-export function rotateGeminiSharedEpoch(settings, context, nonceFactory = createGeminiSessionNonce) {
-    const g = settings?.gemini;
-    if (settings?.enabled !== true || g?.sessionMode !== 'shared' || !['subscription', 'auto'].includes(g.backend)) return null;
-    const identity = geminiChatIdentity(context, g.clientId);
-    if (!identity) return null;
-    let epoch;
-    try { epoch = sessionNonce(nonceFactory(context)); } catch { /* fail closed below */ }
-    if (!epoch || !isPlainObject(context.chatMetadata) || typeof context.saveMetadata !== 'function') {
-        // An invalid epoch makes helpers refuse resumption. The boot guard also
-        // blocks this identity when metadata is absent and cannot hold the marker.
-        if (isPlainObject(context.chatMetadata)) context.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = null;
-        return { identity, blocked: true };
-    }
-    context.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = epoch;
-    return { identity, epoch, blocked: false };
 }
 
 /** Read the original per-request Include Body before replacing our namespaces. */
@@ -511,66 +472,23 @@ export function readGeminiSessionConfig(text, yaml) {
     } catch { return null; }
 }
 
-/**
- * Only ST's normal narrative request kinds receive the current chat identity.
- * Quiet/impersonation/continue/unknown requests cannot accidentally resume it.
- * Explicit auxiliary workloads keep their own namespace, except Shared mode
- * where they deliberately join the same scope. Saved profile requests that
- * bypass this event can opt in through the registered Include Body macro.
- */
-export function buildGeminiSessionOptions(settings, data = {}, context = {}, manual = null) {
-    const g = isPlainObject(settings?.gemini) ? settings.gemini : {};
-    const mode = oneOf(GEMINI_SESSION_MODES, g.sessionMode, 'stateless');
-    const base = {
-        session_mode: 'stateless', workload: 'unspecified',
-        session_ttl_minutes: mode === 'shared' ? sharedTtl(g.sharedTtlMinutes) : sessionTtl(g.sessionTtlMinutes),
-        diagnostics: g.diagnostics === true,
-    };
-    if (manual) {
-        const workload = sessionString(manual.workload, 96);
-        const id = sessionString(manual.session_id, 2048);
-        if (workload && workload !== 'narrative' && workload !== 'unspecified'
-            && id && GEMINI_SESSION_MODES.includes(manual.session_mode)) {
-            return {
-                session_mode: manual.session_mode, session_id: id, workload,
-                session_epoch: sessionString(manual.session_epoch, 96) ?? '0',
-                session_ttl_minutes: manual.session_mode === 'shared'
-                    ? sharedTtl(manual.session_ttl_minutes ?? g.sharedTtlMinutes)
-                    : sessionTtl(manual.session_ttl_minutes ?? g.sessionTtlMinutes),
-                diagnostics: asBool(manual.diagnostics, base.diagnostics),
-                ...(manual.session_mode === 'shared' ? {
-                    session_max_turns: sharedMaxTurns(manual.session_max_turns ?? g.sharedMaxTurns),
-                    ...((manual.session_pool === undefined ? g.sharedPool : manual.session_pool) === true ? { session_pool: true } : {}),
-                    ...(manual.session_reset === true ? { session_reset: true } : {}),
-                } : {}),
-            };
-        }
-        // An incomplete auxiliary configuration must not borrow the narrative
-        // identity just because an extension happened to request type=normal.
-        if ((manual.workload !== undefined && manual.workload !== 'narrative')
-            || (manual.session_id !== undefined && manual.workload === undefined)) return base;
-    }
-    if (!['normal', 'swipe', 'regenerate'].includes(data.type) || (data.n !== undefined && data.n !== 1)) return base;
-    const scope = geminiSessionScope(settings, context);
-    if (mode === 'stateless' || g.backend === 'api' || !scope) return base;
-    return {
-        ...base, session_mode: mode, ...scope,
-        ...(mode === 'shared' ? {
-            session_max_turns: sharedMaxTurns(g.sharedMaxTurns),
-            ...(g.sharedPool === true && g.exactNarrative === true ? { exact_narrative: true } : {}),
-            ...(g.sharedPool === true && g.exactNarrative !== true && g.partitionedSnapshot === true
-                && g.backend === 'subscription' ? { partitioned_snapshot: true } : {}),
-            ...(['swipe', 'regenerate'].includes(data.type) ? { session_reset: true } : {}),
-        } : {}),
-    };
-}
-
 /** Shared by the ready-event hook and tests; does not touch other connections. */
 export function injectRequestSettings(data, settings, context, yaml) {
     if (!settings?.enabled || !data || data.chat_completion_source !== 'custom'
         || !isOurEndpoint(data.custom_url, settings)) return false;
+    // A request whose own Include Body carries Gemini session fields (an auxiliary
+    // preset, e.g. the {{subscriptions_gemini_shared}} macro) is not a main-chat turn.
     const manual = readGeminiSessionConfig(data.custom_include_body, yaml);
-    const session = buildGeminiSessionOptions(settings, data, context, manual);
+    const session = {};
+    // Main-chat turn kind + chat identity: the append mode's lane key (hashed server-side) and the diagnostic labels.
+    if (!manual && ['normal', 'swipe', 'regenerate', 'continue'].includes(data.type)) {
+        const g = settings?.gemini ?? {};
+        const chatIdentity = geminiChatIdentity(context, g.clientId);
+        if (chatIdentity) {
+            Object.assign(session, { diag_turn: data.type, diag_chat: chatIdentity });
+            if (g.appendMode === true && g.backend !== 'api') Object.assign(session, { append_mode: true, ...(g.appendRestore === true ? { append_restore: true } : {}) });
+        }
+    }
     data.custom_include_body = mergeIncludeBody(data.custom_include_body, buildSubscriptionsBlock(settings, data, session), yaml);
     return true;
 }
@@ -1164,482 +1082,6 @@ export async function pluginFetch(routePath, listenerPath, settings, timeoutMs =
     throw new Error(errors.join('; '));
 }
 
-/** Use ST's CSRF headers only on the same-origin route, never on a listener URL. */
-function fetchGeminiSession(scope, settings, context) {
-    return pluginFetch('/gemini/session', '/gemini/session', settings, 15000, {
-        body: scope, sameOriginHeaders: context.getRequestHeaders?.(),
-    });
-}
-
-const sessionCount = (value) => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : 'Unavailable';
-const sessionText = (value) => typeof value === 'string' && value ? value : 'Unavailable';
-const sessionDate = (value) => {
-    if (typeof value !== 'number' && typeof value !== 'string') return 'Unavailable';
-    const date = new Date(value);
-    return Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Unavailable';
-};
-
-/** Metadata only. Missing cache telemetry must not be presented as a zero hit. */
-export function geminiSessionRows(session) {
-    if (!isPlainObject(session)) return [];
-    if (session.sessionPool === true && Array.isArray(session.lanes)) {
-        const hasExact = session.lanes.some(lane => lane?.contextPolicy === 'verified-narrative-append');
-        const hasPartition = session.lanes.some(lane => lane?.contextPolicy === 'partitioned-snapshot');
-        const rows = [['Session mode', hasPartition ? 'Shared Pool (Partitioned Narrative + Snapshot lanes)'
-            : hasExact ? 'Shared Pool (Snapshot + Verified Narrative)' : 'Shared Pool (Snapshot)'], ['Retained lanes', sessionCount(session.lanes.length)]];
-        for (const [index, lane] of session.lanes.entries()) {
-            if (!isPlainObject(lane) || lane.poolLane !== true) continue;
-            const prefix = `Lane ${index + 1}`;
-            rows.push([`${prefix} · Model`, sessionText(lane.model)], [`${prefix} · Effort`, sessionText(lane.effort)]);
-            // The server returns ordinary per-session metadata, not nested pools.
-            const { lanes, sessionPool, ...metadata } = lane;
-            for (const [label, value] of geminiSessionRows(metadata)) rows.push([`${prefix} · ${label}`, value]);
-        }
-        return rows;
-    }
-    const rows = [
-        ['Native conversation', sessionText(session.conversationId)],
-        ['State', session.expired ? 'Expired (reset, or rebuild in Adaptive/Shared mode)' : sessionText(session.state ?? session.status)],
-        ['Completed turns', sessionCount(session.turnCount ?? session.turns)],
-        ['Last action', sessionText(session.lastAction)],
-        ['Last reason', sessionText(session.lastReason)],
-        ['Created', sessionDate(session.createdAt)],
-        ['Updated', sessionDate(session.updatedAt)],
-        ['Retention expires', sessionDate(session.expiresAt)],
-    ];
-    if (session.mode) rows.push(['Session mode', session.mode === 'shared' ? 'Shared (experimental)'
-        : session.mode === 'exact' ? 'Exact history' : sessionText(session.mode)]);
-    if (session.contextPolicy) rows.push(['Context policy', sessionText(session.contextPolicy)]);
-    if (session.lastWorkload) rows.push(['Last workload', sessionText(session.lastWorkload)]);
-    if (session.mode === 'shared') {
-        rows.push(['Submitted bytes (estimate)', sessionCount(session.submittedBytes)]);
-        rows.push(['Rebuild after completed calls', sessionCount(session.maxTurns)]);
-        rows.push(['Submitted byte budget', sessionCount(session.contextBudgetBytes)]);
-    }
-    const totals = session.cumulativeUsage ?? session.usage;
-    for (const [key, label] of [
-        ['input_tokens', 'CLI totals: input tokens'], ['cache_read_tokens', 'CLI totals: cache read tokens'],
-        ['output_tokens', 'CLI totals: output tokens'], ['thinking_tokens', 'CLI totals: thinking tokens'],
-    ]) rows.push([label, sessionCount(totals?.[key])]);
-    if (isPlainObject(session.lastUsage)) {
-        rows.push(['Last request prompt tokens', sessionCount(session.lastUsage.prompt_tokens)]);
-        rows.push(['Last request cache read tokens', sessionCount(session.lastUsage.prompt_tokens_details?.cached_tokens)]);
-        const prompt = session.lastUsage.prompt_tokens;
-        const cached = session.lastUsage.prompt_tokens_details?.cached_tokens;
-        const uncached = Number.isSafeInteger(prompt) && Number.isSafeInteger(cached) && cached >= 0 && cached <= prompt
-            ? prompt - cached : undefined;
-        rows.push(['Last request uncached prompt tokens', sessionCount(uncached)]);
-        rows.push(['Last request cache read share', uncached !== undefined && prompt > 0 ? (100 * cached / prompt).toFixed(1) + '%' : 'Unavailable']);
-        rows.push(['Last request completion tokens', sessionCount(session.lastUsage.completion_tokens)]);
-        rows.push(['Last request reasoning tokens', sessionCount(session.lastUsage.completion_tokens_details?.reasoning_tokens)]);
-    }
-    if (session.usageSource) rows.push(['Usage source', sessionText(session.usageSource)]);
-    if (session.usageWarning) rows.push(['Usage note', sessionText(session.usageWarning)]);
-    return rows;
-}
-
-/** Presentation only: reuse the existing diagnostic rows, including missing
- * values. No estimation of native context size or cache lifetime. */
-export function geminiSessionCards(session) {
-    if (!isPlainObject(session)) return [];
-    const lanes = session.sessionPool === true && Array.isArray(session.lanes)
-        ? session.lanes.filter(lane => isPlainObject(lane) && lane.poolLane === true) : [session];
-    return lanes.map((lane, index) => {
-        const { lanes: nested, sessionPool, ...metadata } = lane;
-        const rows = geminiSessionRows(metadata);
-        if (session.sessionPool === true) rows.unshift(['Model', sessionText(lane.model)], ['Effort', sessionText(lane.effort)]);
-        const values = Object.fromEntries(rows);
-        return {
-            key: sessionText(lane.conversationId) !== 'Unavailable' ? 'lane:' + lane.conversationId : 'lane-index:' + index,
-            title: typeof lane.model === 'string' && lane.model ? lane.model : 'Native conversation',
-            state: values.State,
-            policy: values['Context policy'] ?? 'Unavailable',
-            workload: values['Last workload'] ?? 'Unavailable',
-            cache: values['Last request cache read share'] ?? 'Unavailable',
-            prompt: values['Last request prompt tokens'] ?? 'Unavailable',
-            cached: values['Last request cache read tokens'] ?? 'Unavailable',
-            uncached: values['Last request uncached prompt tokens'] ?? 'Unavailable',
-            turns: values['Completed turns'],
-            maxTurns: values['Rebuild after completed calls'],
-            action: values['Last action'],
-            reason: values['Last reason'],
-            submittedBytes: lane.submittedBytes,
-            limitBytes: lane.contextBudgetBytes,
-            rows,
-        };
-    });
-}
-
-export function renderGeminiSession(box, session, expanded = expandedDetails(box)) {
-    box.replaceChildren();
-    const cards = geminiSessionCards(session);
-    if (session?.sessionPool === true) {
-        const summary = geminiSessionRows(session).slice(0, 2);
-        for (const [label, value] of summary) box.append(row(label, value));
-    }
-    if (!cards.length) {
-        box.append(el('p', 'st-subs-help', 'No retained lanes.'));
-        return;
-    }
-    const grid = el('div', 'st-subs-lane-grid');
-    for (const card of cards) {
-        const panel = el('div', 'st-subs-lane-card');
-        const header = el('div', 'st-subs-lane-heading');
-        header.append(el('strong', 'st-subs-lane-model', card.title),
-            el('span', card.state === 'ready' ? 'st-subs-tag-ok' : null, card.state));
-        panel.append(header);
-        panel.append(el('div', 'st-subs-lane-subtitle', [card.workload, card.policy]
-            .filter(value => value !== 'Unavailable').join(' · ')));
-        const metrics = el('div', 'st-subs-metric-grid');
-        metrics.append(metric('Cache read share', card.cache), metric('Prompt tokens', card.prompt),
-            metric('Cached tokens', card.cached), metric('Uncached tokens', card.uncached));
-        panel.append(metrics);
-        panel.append(row('Completed calls', card.maxTurns === undefined ? card.turns : card.turns + ' / ' + card.maxTurns));
-        panel.append(row('Last action', card.action), row('Reason', card.reason));
-        if (Number.isSafeInteger(card.submittedBytes) && card.submittedBytes >= 0
-            && Number.isSafeInteger(card.limitBytes) && card.limitBytes > 0) {
-            panel.append(row('Submitted bytes (estimate)', sessionCount(card.submittedBytes) + ' / ' + sessionCount(card.limitBytes)));
-            panel.append(budgetMeter('Estimated cumulative submission budget', card.submittedBytes, card.limitBytes));
-        }
-        const details = disclosure('Full lane diagnostics', card.key, expanded.has(card.key));
-        for (const [label, value] of card.rows) details.append(row(label, value));
-        panel.append(details);
-        grid.append(panel);
-    }
-    box.append(grid);
-    // Keep the previous flat diagnostic format available for troubleshooting.
-    const copy = disclosure('Copy raw session diagnostics', 'session-copy', expanded.has('session-copy'));
-    const raw = el('textarea', 'text_pole st-subs-raw-diagnostics');
-    raw.readOnly = true;
-    raw.rows = 6;
-    raw.value = geminiSessionRows(session).map(([label, value]) => label + ': ' + value).join('\n');
-    raw.setAttribute('aria-label', 'Raw session diagnostics');
-    const button = makeButton('st-subs-session-button', 'Copy diagnostics', 'Copy current session diagnostics');
-    button.addEventListener('click', async () => {
-        try {
-            await globalThis.navigator.clipboard.writeText(raw.value);
-            globalThis.toastr?.success?.('Copied session diagnostics.', 'Subscriptions');
-        } catch {
-            raw.focus();
-            raw.select();
-            globalThis.toastr?.info?.('Diagnostics selected. Use Copy to copy the text.', 'Subscriptions');
-        }
-    });
-    copy.append(raw, button);
-    box.append(copy);
-}
-
-// Context preview is opt-in, same-origin and narrative-only. Never send a
-// user's prompt to the standalone listener as a diagnostic fallback.
-export const GEMINI_BUDGET_PREVIEW_MAX_BYTES = 1024 * 1024;
-
-export function geminiBudgetScopeKey(settings, context) {
-    const g = settings?.gemini;
-    if (settings?.enabled !== true || g?.contextMonitor !== true || g.sessionMode !== 'shared'
-        || !['subscription','auto'].includes(g.backend)) return null;
-    const scope = geminiSessionScope(settings, context);
-    return scope ? JSON.stringify([scope.session_id, scope.session_epoch, scope.session_pool === true,
-        settings.endpointBase, g.backend, g.effort, g.exactNarrative === true,
-        g.sharedPool === true && g.exactNarrative !== true && g.partitionedSnapshot === true && g.backend === 'subscription']) : null;
-}
-
-/** Inspect the already-injected ready-event request; do not modify it. */
-export function geminiBudgetPreviewRequest(data, settings, context, yaml) {
-    const scopeKey = geminiBudgetScopeKey(settings, context);
-    if (!scopeKey || !data || data.chat_completion_source !== 'custom'
-        || !['normal','swipe','regenerate'].includes(data.type)
-        || !Array.isArray(data.messages) || data.messages.length === 0) return null;
-    const model = typeof data.model === 'string' ? data.model.trim() : '';
-    if (!/^(?:gemini|google\/gemini|models\/gemini)/i.test(model)) return null;
-    const base = parseEndpointBase(settings.endpointBase, { stripRoute: false });
-    const target = parseEndpointBase(data.custom_url, { stripRoute: false });
-    if (!base || !target || ![base, base + '/v1', base + '/gemini/v1']
-        .some(url => new URL(url).href === new URL(target).href)) return null;
-    const actual = readGeminiSessionConfig(data.custom_include_body, yaml);
-    const scope = geminiSessionScope(settings, context);
-    if (actual?.session_mode !== 'shared' || actual.workload !== 'narrative'
-        || actual.session_id !== scope.session_id || actual.session_epoch !== scope.session_epoch
-        || !['subscription','auto'].includes(actual.backend)) return null;
-    const partitioned=actual.partitioned_snapshot===true&&actual.session_pool===true
-        &&actual.exact_narrative!==true&&actual.backend==='subscription';
-    return { scopeKey, key: JSON.stringify([scopeKey,model]), body:{messages:data.messages,
-        ...(partitioned?{partitionedSnapshot:true}:{})} };
-}
-
-export async function fetchGeminiBudgetPreview(request, { sameOriginHeaders, fetchImpl = globalThis.fetch } = {}) {
-    const body = JSON.stringify(request.body);
-    if (new TextEncoder().encode(body).length > GEMINI_BUDGET_PREVIEW_MAX_BYTES) throw new Error('Preview input too large.');
-    const response = await fetchImpl(PLUGIN_ROUTE + '/gemini/context-budget', {
-        method:'POST', body, headers:{ ...sameOriginHeaders, 'Content-Type':'application/json' },
-        credentials:'same-origin', cache:'no-store', redirect:'error', signal:timeoutSignal(2000),
-    });
-    if (!response.ok) throw new Error('Context preview unavailable.');
-    const result = await response.json();
-    if (!geminiBudgetMeasurement(result?.budget)
-        ||(request.body.partitionedSnapshot===true)!==(result?.budget?.partitionedProjection?.contextPolicy==='partitioned-snapshot'))
-        throw new Error('Invalid or incompatible context preview.');
-    return result.budget;
-}
-
-const budgetCount = value => Number.isSafeInteger(value) && value >= 0;
-const budgetSeverities = ['normal','warning','high','critical','blocked'];
-
-/** Validate all values used by the gauge; missing data is never a zero. */
-export function geminiBudgetMeasurement(budget) {
-    const p=budget?.partitionedProjection??budget?.sharedProjection, status=p?.budgetStatus;
-    if(budget?.partitionedProjection&&(p.contextPolicy!=='partitioned-snapshot'
-        ||!budgetCount(p.agentBytes)||!budgetCount(p.combinedBytes)||!budgetCount(p.combinedLimitBytes)
-        ||p.combinedLimitBytes===0||p.combinedBytes!==p.agentBytes+p.unpartitionedBytes))return null;
-    if (!budgetCount(p?.unpartitionedBytes) || !budgetCount(p?.stdinLimitBytes) || !p.stdinLimitBytes
-        || !budgetSeverities.includes(status?.severity)
-        || !Number.isFinite(status.utilizationPct) || status.utilizationPct < 0
-        || p.headroomBytes !== p.stdinLimitBytes-p.unpartitionedBytes) return null;
-    return {bytes:p.unpartitionedBytes,limit:p.stdinLimitBytes,headroom:p.headroomBytes,
-        severity:status.severity,percent:p.unpartitionedBytes/p.stdinLimitBytes*100};
-}
-
-/** A comparison is valid only with the prior measured request in this runtime. */
-export function geminiBudgetTrend(previous, current, key) {
-    const measured=geminiBudgetMeasurement(current);
-    if(!measured)return null;
-    const comparable=previous?.key===key&&budgetCount(previous.bytes)&&budgetSeverities.includes(previous.severity);
-    return {key,bytes:measured.bytes,severity:measured.severity,
-        deltaBytes:comparable?measured.bytes-previous.bytes:null,
-        severityChanged:!comparable||previous.severity!==measured.severity};
-}
-
-export function geminiBudgetRows(budget, deltaBytes=null) {
-    const measured=geminiBudgetMeasurement(budget);
-    if(!measured)return [];
-    const kb=n=>budgetCount(n)?(n/1000).toFixed(2)+' KB':'Unavailable';
-    const total=(...positions)=>{
-        const values=positions.map(p=>budget.byPosition?.[p]?.textBytes);
-        return values.every(budgetCount)?kb(values.reduce((a,b)=>a+b,0)):'Unavailable';
-    };
-    const partition=budget.partitionedProjection;
-    return [
-        [partition?'Projected partitioned stdin':'Projected Shared input',kb(measured.bytes)+' / '+kb(measured.limit)],
-        ...(partition?[
-            ['Ordinary full-snapshot input (reference)',kb(budget.sharedProjection?.unpartitionedBytes)],
-            ['Immutable agent size',kb(partition.agentBytes)],
-            ['Combined agent + stdin',kb(partition.combinedBytes)+' / '+kb(partition.combinedLimitBytes)],
-            ['Partitioned preflight',sessionText(partition.preflight)],
-        ]:[]),
-        [measured.headroom>=0?'Remaining input headroom':'Over input guard',kb(Math.abs(measured.headroom))],
-        ['Change from previous preview',Number.isSafeInteger(deltaBytes)?(deltaBytes>0?'+':deltaBytes<0?'-':'')+kb(Math.abs(deltaBytes)):'Unavailable'],
-        ['Leading system text',total('leading_system')],
-        ['Later instruction text',total('in_history_instruction','after_last_assistant_instruction')],
-        ['Assistant history text',total('assistant')],
-        ['User message text',total('other_user','last_user')],
-        ['Exact repeated messages',sessionCount(budget.exactDuplicates?.repeatedMessages)],
-        ['MemoryBook / extension ownership','Not measured'],
-        ['Active native context size','Not measured by preview'],
-    ];
-}
-
-export function renderGeminiBudgetPreview(box,budget,trend,expanded=expandedDetails(box)) {
-    const measured=geminiBudgetMeasurement(budget);
-    if(!measured){box.textContent='Context preview unavailable.';return;}
-    box.replaceChildren();
-    const tone=measured.severity==='normal'?'ok':measured.severity==='blocked'?'err':'warn';
-    box.append(row('Pre-submit preview',measured.severity.toUpperCase()+' · '+measured.percent.toFixed(1)+'%',tone));
-    box.append(budgetMeter('Projected Shared input budget',measured.bytes,measured.limit,tone));
-    const rows=geminiBudgetRows(budget,trend?.deltaBytes);
-    const values=Object.fromEntries(rows);
-    const metrics=el('div','st-subs-metric-grid');
-    const headroom=measured.headroom>=0?'Remaining input headroom':'Over input guard';
-    metrics.append(metric(budget.partitionedProjection?'Partitioned stdin':'Shared input',rows[0][1]),
-        metric(headroom,values[headroom]));
-    box.append(metrics);
-    box.append(row('Change from previous preview',values['Change from previous preview']));
-    if(budget.partitionedProjection){
-        box.append(row('Immutable agent size',values['Immutable agent size']),
-            row('Combined agent + stdin',values['Combined agent + stdin']),
-            row('Partitioned preflight',values['Partitioned preflight'],
-                budget.partitionedProjection.preflight==='accepted'?'ok':'err'));
-    }
-    const details=disclosure('Full prompt breakdown','budget-details',expanded.has('budget-details'));
-    for(const [label,value] of rows)details.append(row(label,value));
-    box.append(details);
-}
-
-// MemoryBooks 9.5.0 (31c10e7) interoperability. Only inspect the
-// explicitly chat-bound book in supported automatic single-character mode.
-// No import from MemoryBooks, no metadata writes, no commands or model calls.
-// Inventory counts follow its source-tier eligibility, not WI activation.
-const MEMORY_TIERS = ['Memory','Arc','Chapter','Book','Legend','Series','Epic'];
-const MEMORY_PRESSURE_MAX_ENTRIES=2048;
-const MEMORY_PRESSURE_MAX_TEXT_BYTES=1024*1024;
-const MEMORY_PRESSURE_MAX_OCCURRENCES=4096;
-const MEMORY_PRESSURE_MAX_MESSAGES=4096;
-const memoryBytes = text => new TextEncoder().encode(text).length;
-
-export function memoryBooksPressureBinding(settings,context,budget) {
-    const measured=geminiBudgetMeasurement(budget);
-    const m=context?.extensionSettings?.STMemoryBooks?.moduleSettings;
-    const meta=context?.chatMetadata;
-    if(!measured||budget?.partitionedProjection||measured.severity==='normal'||settings?.gemini?.memoryPressure!==true
-        ||!geminiBudgetScopeKey(settings,context)||!isPlainObject(m)||m.manualModeEnabled
-        ||(context.groupId!==null&&context.groupId!==undefined&&context.groupId!=='')
-        ||meta?.STMemoryBooks?.narratorMode?.enabled===true)return null;
-    const name=meta?.world_info;
-    if(typeof name!=='string'||!name.trim()||name.length>512)return null;
-    return {name,moduleSettings:m};
-}
-
-export async function readPressureMemoryBook(name,{sameOriginHeaders,fetchImpl=globalThis.fetch}={}) {
-    if(typeof name!=='string'||!name.trim()||name.length>512)throw new Error('Invalid Memory Book binding.');
-    // ST's loadWorldInfo can return a cached book. Read via its same-origin
-    // read-only endpoint instead, so a just-consolidated book is not stale.
-    const response=await fetchImpl('/api/worldinfo/get',{
-        method:'POST',body:JSON.stringify({name}),
-        headers:{...sameOriginHeaders,'Content-Type':'application/json'},
-        credentials:'same-origin',cache:'no-store',redirect:'error',signal:timeoutSignal(2000),
-    });
-    if(!response.ok)throw new Error('Memory Book unavailable.');
-    return response.json();
-}
-
-function memoryTier(entry) {
-    if(entry.stmbSummary===true){
-        const raw=Number(entry.stmbSummaryTier);
-        const tier=Number.isFinite(raw)?Math.trunc(raw):0;
-        return tier>0?tier:1;
-    }
-    return entry.stmbArc===true||String(entry.type||'').toLowerCase()==='arc'?1:0;
-}
-
-function memoryTierMinimum(settings,target) {
-    const value=settings?.summaryTierMinimums?.[target];
-    if(value===undefined)return 5;
-    const n=Number(value);
-    return Number.isFinite(n)?Math.max(1,Math.trunc(n)):5;
-}
-
-// Literal matches are evidence of overlap, NOT attribution. A source may
-// appear in another book, quoted in history, macro-expanded or transformed.
-// Count a unique occurrence only in instruction messages and exclude every
-// overlap group, including intervals belonging to repeated sources.
-// Bound both input work and occurrence count. Never return text or IDs.
-export function memoryPressureMessageSnapshot(messages) {
-    if(!Array.isArray(messages)||messages.length>MEMORY_PRESSURE_MAX_MESSAGES
-        ||messages.some(m=>typeof m?.content!=='string'))return null;
-    let bytes=0;
-    for(const m of messages){
-        bytes+=memoryBytes(m.content);
-        if(bytes>MEMORY_PRESSURE_MAX_TEXT_BYTES)return null;
-    }
-    return messages.map(m=>({role:m.role,content:m.content}));
-}
-
-function pressureMatches(messages,rows) {
-    if(!Array.isArray(messages)||messages.length>MEMORY_PRESSURE_MAX_MESSAGES
-        ||messages.some(m=>typeof m?.content!=='string'))return null;
-    let textBytes=0;
-    for(const m of messages) {
-        textBytes+=memoryBytes(m.content);
-        if(textBytes>MEMORY_PRESSURE_MAX_TEXT_BYTES)return null;
-    }
-    const intervals=[];
-    const counts=new Array(rows.length).fill(0);
-    for(let source=0;source<rows.length;source++){
-        const {text,bytes}=rows[source];
-        if(bytes<32||!text.trim()||/[\uD800-\uDFFF]/u.test(text))continue;
-        for(let index=0;index<messages.length;index++){
-            const content=messages[index].content;
-            for(let from=0;;){
-                const start=content.indexOf(text,from);
-                if(start<0)break;
-                counts[source]++;
-                intervals.push({index,start,end:start+text.length,source,ambiguous:false});
-                if(intervals.length>MEMORY_PRESSURE_MAX_OCCURRENCES)return null;
-                from=start+1;
-            }
-        }
-    }
-    intervals.sort((a,b)=>a.index-b.index||a.start-b.start||a.end-b.end);
-    for(let first=0;first<intervals.length;){
-        let end=intervals[first].end, next=first+1;
-        while(next<intervals.length&&intervals[next].index===intervals[first].index&&intervals[next].start<end){
-            end=Math.max(end,intervals[next].end);next++;
-        }
-        if(next-first>1)for(let i=first;i<next;i++)intervals[i].ambiguous=true;
-        first=next;
-    }
-    return new Set(intervals.filter(row=>!row.ambiguous&&counts[row.source]===1
-        &&['system','developer'].includes(messages[row.index].role)).map(row=>row.source));
-}
-
-export function memoryBooksPressurePlan(budget,doc,moduleSettings,messages) {
-    const measured=geminiBudgetMeasurement(budget);
-    if(!measured||budget?.partitionedProjection||measured.severity==='normal')return null;
-    const source=doc?.entries;
-    if(!source||typeof source!=='object')return null;
-    const entries=Array.isArray(source)?source:Object.values(source);
-    if(entries.length>MEMORY_PRESSURE_MAX_ENTRIES)return null;
-    const rows=[];
-    let allBytes=0, taggedEntries=0;
-    const tiers=MEMORY_TIERS.slice(1).map((label,i)=>({target:i+1,label,source:MEMORY_TIERS[i],
-        minimum:memoryTierMinimum(moduleSettings,i+1),eligible:0,eligibleBytes:0,matched:0,matchedBytes:0}));
-    for(const entry of entries){
-        if(!isPlainObject(entry)||typeof entry.content!=='string'
-            ||(entry.disable!==undefined&&typeof entry.disable!=='boolean'))return null;
-        if(entry.stmemorybooks===true)taggedEntries++;
-        if(entry.disable)continue;
-        const bytes=memoryBytes(entry.content);
-        allBytes+=bytes;
-        if(allBytes>MEMORY_PRESSURE_MAX_TEXT_BYTES)return null;
-        const tier=entry.stmemorybooks===true?tiers[memoryTier(entry)]:null;
-        if(tier){tier.eligible++;tier.eligibleBytes+=bytes;}
-        // Non-memory entries also contest a literal match in the same book.
-        rows.push({text:entry.content,bytes,tier});
-    }
-    if(!taggedEntries)return null;
-    const matches=pressureMatches(messages,rows);
-    if(matches)for(const index of matches){
-        const {tier,bytes}=rows[index];
-        if(tier){tier.matched++;tier.matchedBytes+=bytes;}
-    }
-    const reported=tiers.filter(t=>t.eligible>0).map(t=>({...t,ready:t.eligible>=t.minimum,
-        matched:matches===null?null:t.matched,matchedBytes:matches===null?null:t.matchedBytes}));
-    // Suggest a tier only if the native minimum is satisfied AND literal
-    // text overlap with this request is supported. No assumed savings.
-    const recommended=reported.filter(t=>t.ready&&t.matchedBytes>0)
-        .sort((a,b)=>b.matchedBytes-a.matchedBytes||a.target-b.target)[0]?.target??null;
-    return {tiers:reported,matchingAvailable:matches!==null,recommended,
-        bytesToBelowWarning:Math.max(0,measured.bytes-Math.ceil(measured.limit*0.8)+1),
-        bytesOverGuard:Math.max(0,measured.bytes-measured.limit),
-        blockedByOtherGuard:measured.severity==='blocked'&&measured.bytes<=measured.limit};
-}
-
-function renderMemoryBooksPressure(box,plan,onReview) {
-    box.replaceChildren();
-    if(!plan){
-        box.textContent='No supported MemoryBooks inventory found for this preview.';
-        return;
-    }
-    const kb=n=>(n/1000).toFixed(2)+' KB';
-    box.append(el('b',null,'MemoryBooks consolidation readiness'));
-    box.append(row('Reduction to below 80% input threshold',kb(plan.bytesToBelowWarning)));
-    if(plan.bytesOverGuard>0)box.append(row('Over the input guard',kb(plan.bytesOverGuard),'err'));
-    if(plan.blockedByOtherGuard)box.append(makeHelp('Another backend preflight constraint blocked this request. The stdin byte reduction alone may not resolve it.'));
-    for(const tier of plan.tiers){
-        box.append(row(tier.source+' → '+tier.label,tier.eligible+' eligible / '+tier.minimum+' minimum',tier.ready?'ok':null));
-        box.append(row('Enabled source text',kb(tier.eligibleBytes)));
-        box.append(row('Unique exact instruction-text matches',tier.matched===null?'Unavailable':tier.matched+' · '+kb(tier.matchedBytes)));
-    }
-    const choice=plan.tiers.find(t=>t.target===plan.recommended);
-    box.append(makeHelp(choice
-        ? 'Review '+choice.source+' → '+choice.label+' consolidation. The matching source text is not a guaranteed byte saving; review the replacement and disable only the successfully consolidated originals in Memory Books.'
-        : 'No ready tier has supported exact instruction-text overlap. Do not consolidate blindly to solve this preview. Review other context sources or inspect memories manually.'));
-    box.append(makeHelp('Read-only inventory and literal overlap at preview time, not an activation report. Actual context, source selection and savings can differ. Consolidation uses inference and requires your approval.'));
-    if(plan.tiers.some(t=>t.ready)){
-        const button=makeButton('st-subs-session-button','Review in Memory Books','Open the native Memory Books menu; choose Consolidate Memories');
-        button.addEventListener('click',onReview);
-        box.append(button);
-    }
-}
-
 // ── Settings UI helpers ──
 
 function makeSelectRow(labelText, id, values, current, onChange, labels = {}) {
@@ -1786,237 +1228,21 @@ function boot() {
     let statusBusy = false;
     let lastStatus = null;
     let lastQuota = null;
-    let sessionGen = 0;
-    let sessionInspected = false;
-    let sessionResetBusy = false;
     let accountInFlight = null;
     let accountInspected = false;
-    let budgetGen = 0;
-    let lastBudgetPreview = null;
-    const sharedBlockedScopes = new Set();
     let disposeSharedMacro = null;
     let disposeSharedProfileBridge = null;
 
     function currentGeminiContext() {
-        const current = globalThis.SillyTavern.getContext();
-        const settings = getSettings();
-        if (settings.gemini.sessionMode !== 'shared'
-            || !sharedBlockedScopes.has(geminiChatIdentity(current, settings.gemini.clientId))) return current;
-        return { ...current, chatMetadata: { ...current.chatMetadata, [GEMINI_SESSION_EPOCH_KEY]: null } };
+        return globalThis.SillyTavern.getContext();
     }
 
-    function invalidateBudgetPreview(message = 'No narrative preview for the current configuration.') {
-        ++budgetGen;
-        lastBudgetPreview = null;
-        const box = document.getElementById('st_subs_gemini_context_budget');
-        if (box) {
-            box.removeAttribute('aria-busy');
-            box.textContent = message;
-        }
-    }
-
-    async function previewNarrativeBudget(data, settings, current) {
-        const request=geminiBudgetPreviewRequest(data,settings,current,yamlLib());
-        if(!request)return;
-        const box=document.getElementById('st_subs_gemini_context_budget');
-        if(!box)return;
-        const gen=++budgetGen;
-        const scopeKey=request.scopeKey;
-        // Copy the exact browser text at the time the preview body is
-        // serialized, before another ready-event handler can change it.
-        let memoryMessages=settings.gemini.memoryPressure===true&&request.body.partitionedSnapshot!==true
-            ? memoryPressureMessageSnapshot(request.body.messages):null;
-        const stillCurrent=()=>!disposed&&gen===budgetGen
-            &&geminiBudgetScopeKey(getSettings(),currentGeminiContext())===scopeKey;
-        const expanded = expandedDetails(box);
-        box.textContent='Measuring assembled narrative input…';
-        box.setAttribute('aria-busy','true');
-        try {
-            const budget=await fetchGeminiBudgetPreview(request,{sameOriginHeaders:current.getRequestHeaders?.()});
-            if(!stillCurrent())return;
-            const trend=geminiBudgetTrend(lastBudgetPreview,budget,request.key);
-            renderGeminiBudgetPreview(box,budget,trend,expanded);
-            lastBudgetPreview=trend;
-            // Do not await the optional book read in the generation path.
-            // The current prompt is used only for this ephemeral match.
-            if(settings.gemini.memoryPressure===true&&trend.severity!=='normal'&&!budget.partitionedProjection){
-                const pressureBox=el('div','st-subs-session-box','Checking MemoryBooks consolidation readiness…');
-                box.append(pressureBox);
-                const binding=memoryBooksPressureBinding(settings,current,budget);
-                if(!binding)pressureBox.textContent='MemoryBooks pressure check unavailable: only automatic single-character chat-bound books are supported.';
-                else{
-                    const valid=()=>stillCurrent()&&document.getElementById('st_subs_gemini_context_budget')===box
-                        &&memoryBooksPressureBinding(getSettings(),currentGeminiContext(),budget)?.name===binding.name;
-                    void (async()=>{
-                        try{
-                            const book=await readPressureMemoryBook(binding.name,{sameOriginHeaders:current.getRequestHeaders?.()});
-                            if(!valid())return;
-                            const fresh=memoryBooksPressureBinding(getSettings(),currentGeminiContext(),budget);
-                            const plan=memoryBooksPressurePlan(budget,book,fresh.moduleSettings,memoryMessages);
-                            if(!valid())return;
-                            renderMemoryBooksPressure(pressureBox,plan,()=>{
-                                if(!valid())return;
-                                // Verified native menu handler in MemoryBooks 9.5.0.
-                                // User click opens settings only, not a consolidation job.
-                                const menu=document.getElementById('stmb-menu-item');
-                                if(menu)menu.click();
-                                else toast?.info?.('Open Memory Books, then Consolidate Memories.','Subscriptions');
-                            });
-                        }catch{
-                            if(valid())pressureBox.textContent='MemoryBooks inventory unavailable. Review consolidation in Memory Books manually.';
-                        }finally{
-                            memoryMessages=null;
-                        }
-                    })();
-                }
-            }
-            if(trend.severityChanged&&trend.severity!=='normal'){
-                const m=geminiBudgetMeasurement(budget);
-                toast?.warning?.((budget.partitionedProjection?'Partitioned stdin preview: ':'Shared context preview: ')+m.percent.toFixed(1)+'% of the input guard. '
-                    +(m.severity==='blocked'?'The final backend request may be rejected.':'Check remaining headroom before more context accumulates.'),'Subscriptions');
-            }
-        } catch {
-            if(stillCurrent())box.textContent='Context preview unavailable. The existing backend input guard remains active.';
-        } finally {
-            if(gen===budgetGen)box.removeAttribute('aria-busy');
-        }
-    }
-
-    async function onSettingsReady(data) {
+    function onSettingsReady(data) {
         try {
             if (disposed) return;
-            const settings = getSettings();
-            const current=currentGeminiContext();
-            const injected=injectRequestSettings(data, settings, current, yamlLib());
-            // This awaited event runs before ST submits the request. The
-            // optional preview must never cancel, rewrite, reroute or retry it.
-            if(injected)await previewNarrativeBudget(data,settings,current);
+            injectRequestSettings(data, getSettings(), currentGeminiContext(), yamlLib());
         } catch {
-            console.warn(TAG+' settings injection or context preview unavailable');
-        }
-    }
-
-    function currentGeminiScope() {
-        return geminiSessionScope(getSettings(), currentGeminiContext());
-    }
-
-    async function refreshGeminiSession() {
-        const box = document.getElementById('st_subs_gemini_session');
-        if (!box || disposed) return;
-        sessionInspected = true;
-        const gen = ++sessionGen;
-        const settings = getSettings();
-        const current = currentGeminiContext();
-        const scope = geminiSessionScope(settings, current);
-        box.removeAttribute('aria-busy');
-        if (!settings.enabled || settings.gemini.sessionMode === 'stateless') {
-            box.textContent = 'Session reuse is off. Choose Adaptive, Persistent or Shared to keep a native Antigravity conversation for this chat.';
-            return;
-        }
-        if (settings.gemini.backend === 'api') {
-            box.textContent = 'Native sessions apply to the Antigravity CLI backend. The API backend sends the full chat normally.';
-            return;
-        }
-        if (!scope) {
-            box.textContent = 'A reliable saved chat identity is unavailable. Requests stay stateless. Open a character or group chat; if the problem persists, save the chat and reload.';
-            return;
-        }
-        const expanded = expandedDetails(box);
-        box.textContent = 'Checking this chat’s native session…';
-        box.setAttribute('aria-busy', 'true');
-        try {
-            const result = await fetchGeminiSession(scope, settings, current);
-            if (gen !== sessionGen || disposed || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
-            box.replaceChildren();
-            if (!result?.session) {
-                box.textContent = 'No retained native session for this chat. The next supported request will start one.';
-                return;
-            }
-            renderGeminiSession(box, result.session, expanded);
-        } catch (err) {
-            if (gen !== sessionGen || disposed || JSON.stringify(currentGeminiScope()) !== JSON.stringify(scope)) return;
-            box.textContent = `Session details unavailable: ${errorText(err)}`;
-        } finally {
-            if (gen === sessionGen) box.removeAttribute('aria-busy');
-        }
-    }
-
-    async function resetGeminiSession() {
-        if (disposed || sessionResetBusy) return;
-        const current = globalThis.SillyTavern.getContext();
-        const settings = getSettings();
-        const identity = geminiChatIdentity(current, settings.gemini.clientId);
-        const epoch = createGeminiSessionNonce(current);
-        if (!identity || !epoch || !isPlainObject(current.chatMetadata) || typeof current.saveMetadata !== 'function') {
-            toast?.error?.('Cannot reset without a saved chat identity and metadata support. Open and save a character or group chat first.', 'Subscriptions');
-            return;
-        }
-        sessionResetBusy = true;
-        ++sessionGen;
-        const reset = document.getElementById('st_subs_gemini_session_reset');
-        reset?.setAttribute('aria-disabled', 'true');
-        // A new epoch is independent of the old mapping. A request already in
-        // flight can finish, but cannot reattach its conversation after reset.
-        current.chatMetadata[GEMINI_SESSION_EPOCH_KEY] = epoch;
-        invalidateBudgetPreview('Session reset. Awaiting the next narrative preview.');
-        sharedBlockedScopes.delete(identity);
-        try {
-            await current.saveMetadata();
-            if (disposed) return;
-            const active = globalThis.SillyTavern.getContext();
-            if (geminiChatIdentity(active, settings.gemini.clientId) !== identity) {
-                toast?.warning?.('The chat changed while its reset was being saved. Reopen the original chat and check the session before continuing.', 'Subscriptions');
-                return;
-            }
-            toast?.success?.('The next supported requests will start fresh native sessions for this chat. Existing Antigravity history is retained by the CLI.', 'Subscriptions');
-            await refreshGeminiSession();
-        } catch (err) {
-            // Keep the new epoch in memory: reverting it could resume an old
-            // conversation after the user explicitly requested a reset.
-            toast?.error?.(`The session was reset in this tab, but chat metadata could not be saved: ${errorText(err)}. Save the chat before reloading.`, 'Subscriptions');
-        } finally {
-            sessionResetBusy = false;
-            reset?.setAttribute('aria-disabled', 'false');
-        }
-    }
-
-    function onChatChanged() {
-        invalidateBudgetPreview('Chat changed. Awaiting the next narrative preview.');
-        ++sessionGen;
-        const box = document.getElementById('st_subs_gemini_session');
-        if (box) {
-            box.removeAttribute('aria-busy');
-            box.textContent = 'Current chat changed. Refresh to inspect its native session.';
-        }
-        if (sessionInspected) void refreshGeminiSession();
-    }
-
-    function onSharedHistoryChanged(reason) {
-        if (disposed) return;
-        const current = globalThis.SillyTavern.getContext();
-        const change = rotateGeminiSharedEpoch(getSettings(), current);
-        if (!change) return;
-        invalidateBudgetPreview('History changed. Awaiting the next narrative preview.');
-        ++sessionGen;
-        const box = document.getElementById('st_subs_gemini_session');
-        box?.removeAttribute('aria-busy');
-        if (change.blocked) {
-            const firstFailure = !sharedBlockedScopes.has(change.identity);
-            sharedBlockedScopes.add(change.identity);
-            if (box) box.textContent = 'Shared session reuse is blocked after a history change. Save the chat and use Reset session before continuing.';
-            if (firstFailure) toast?.error?.('Cannot safely reset Shared history: secure session IDs or saved chat metadata are unavailable. Requests will stay stateless. Save the chat, then use Reset session.', 'Subscriptions');
-            return;
-        }
-        sharedBlockedScopes.delete(change.identity);
-        if (box) box.textContent = `Shared session reset: ${reason}. The next supported request will start a new native conversation.`;
-        // The epoch was changed before saving so a same-tick profile expansion
-        // cannot attach to the old conversation. A failed save must not undo it.
-        try {
-            Promise.resolve(current.saveMetadata()).catch((err) => {
-                if (!disposed) toast?.error?.(`Shared session reset in this tab, but metadata could not be saved: ${errorText(err)}. Save the chat before reloading.`, 'Subscriptions');
-            });
-        } catch (err) {
-            toast?.error?.(`Shared session reset in this tab, but metadata could not be saved: ${errorText(err)}. Save the chat before reloading.`, 'Subscriptions');
+            console.warn(TAG + ' settings injection unavailable');
         }
     }
 
@@ -2063,7 +1289,6 @@ function boot() {
     }
 
     function onGenerationEnded() {
-        if (sessionInspected && getSettings().gemini.sessionMode !== 'stateless') void refreshGeminiSession();
         if (accountInspected) void refreshGeminiAccount();
     }
 
@@ -2209,13 +1434,12 @@ function boot() {
             endpointInput.setAttribute('aria-invalid', parsed === null ? 'true' : 'false');
             if (parsed === null) return; // keep the last valid value
             settings.endpointBase = parsed;
-            invalidateBudgetPreview();
             saveSettingsDebounced();
             endpointPreview.textContent = `Endpoint: ${endpointFor(settings)}`;
         });
         connectionDetails.append(endpointLabel, endpointInput, endpointHelp);
 
-        content.append(makeCheckboxRow('Enabled (inject these settings into requests to the proxy)', 'stSubsEnabled', settings.enabled, (v) => { settings.enabled = v; invalidateBudgetPreview(); saveSettingsDebounced(); if (sessionInspected) void refreshGeminiSession(); }));
+        content.append(makeCheckboxRow('Enabled (inject these settings into requests to the proxy)', 'stSubsEnabled', settings.enabled, (v) => { settings.enabled = v; saveSettingsDebounced(); }));
         connectionDetails.append(makeCheckboxRow('Show reasoning (collapsible thinking box, all providers)', 'stSubsShowReasoning', settings.showReasoning, (v) => { settings.showReasoning = v; saveSettingsDebounced(); }));
         connectionDetails.append(makeHelp(
             'Display toggle only — it does not change whether a model thinks. ON: thinking summaries stream into SillyTavern\'s ' +
@@ -2331,11 +1555,8 @@ function boot() {
             gemini.append(accountPanel);
             const config = disclosure('Gemini configuration');
             const configTitle = config.firstElementChild;
-            const limits = disclosure('Session limits');
-            const profile = disclosure('Auxiliary Connection Manager setup');
-            const monitoring = disclosure('Monitoring options');
             const guidance = disclosure('How these settings work');
-            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); invalidateBudgetPreview(); updateSessionControls(); onBackendChange(); if (sessionInspected) void refreshGeminiSession(); if (settings.gemini.backend === 'subscription') void refreshGeminiAccount(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
+            const [l, s] = makeSelectRow('Backend', 'stSubsGeminiBackend', BACKENDS, settings.gemini.backend, (v) => { settings.gemini.backend = oneOf(BACKENDS, v, 'subscription'); updateGeminiControls(); onBackendChange(); if (settings.gemini.backend === 'subscription') void refreshGeminiAccount(); }, { subscription: 'Antigravity CLI only (agy sign-in) — default', auto: 'Auto (agy as configured, else API key)', api: 'API key only (pay per token)' });
             config.append(l, s, makeHelp('Subscription uses the Google sign-in. Auto may use a configured paid relay/key; API is pay per token.'));
             guidance.append(makeHelp(
                 'Subscription runs agy on your Google sign-in. If agy\'s own settings.json routes it to a Gemini API key or a ' +
@@ -2346,7 +1567,7 @@ function boot() {
                 'for a compatible relay); a key typed into SillyTavern\'s Custom API key field goes to Google unless ' +
                 'ST_SUBSCRIPTIONS_GEMINI_BASE_URL is set.',
             ));
-            const [el2, es] = makeSelectRow('Reasoning effort', 'stSubsGeminiEffort', GEMINI_EFFORTS, settings.gemini.effort, (v) => { settings.gemini.effort = oneOf(GEMINI_EFFORTS, v, 'auto'); invalidateBudgetPreview(); saveSettingsDebounced(); }, { auto: 'Auto (from the model name, e.g. …-high)', low: 'Low (fastest)', medium: 'Medium', high: 'High (deepest)' });
+            const [el2, es] = makeSelectRow('Reasoning effort', 'stSubsGeminiEffort', GEMINI_EFFORTS, settings.gemini.effort, (v) => { settings.gemini.effort = oneOf(GEMINI_EFFORTS, v, 'auto'); saveSettingsDebounced(); }, { auto: 'Auto (from the model name, e.g. …-high)', low: 'Low (fastest)', medium: 'Medium', high: 'High (deepest)' });
             config.append(el2, es);
             guidance.append(makeHelp('Antigravity encodes effort in the model id (gemini-3.8-flash-high). Setting it here overrides that suffix where the model offers the level — Gemini 3.1 Pro has High and Low only; an unavailable level is rejected with the list of real ones.'));
 
@@ -2359,199 +1580,36 @@ function boot() {
 
             config.append(canonicalControls);
 
-            const [sessionLabel, sessionSelect] = makeSelectRow('Native chat sessions', 'stSubsGeminiSessionMode', GEMINI_SESSION_MODES, settings.gemini.sessionMode, (v) => {
-                settings.gemini.sessionMode = oneOf(GEMINI_SESSION_MODES, v, 'stateless');
-                invalidateBudgetPreview();
-                updateSessionControls();
+            const appendControls = el('div', 'st-subs-control-group');
+            const restoreRow = el('div', 'st-subs-control-group');
+            restoreRow.append(makeCheckboxRow('Restore on reroll and swipe', 'stSubsGeminiAppendRestore', settings.gemini.appendRestore === true, (v) => {
+                settings.gemini.appendRestore = v;
                 saveSettingsDebounced();
-                void refreshGeminiSession();
-            }, { stateless: 'Off (fresh conversation per request) — default', adaptive: 'Adaptive (resume compatible turns; rebuild when context changes)', persistent: 'Persistent (reject incompatible context until reset)', shared: 'Shared (experimental: chat and opted-in extension tasks)' });
-            config.append(sessionLabel, sessionSelect);
-            guidance.append(makeHelp(
-                'Adaptive reuses this chat’s native Antigravity conversation when the previous context still matches; edits, swipes, ' +
-                'changed prompts or trimmed history can require a fresh conversation. Persistent stops on an incompatible change, ' +
-                'so reset the session when you want to rebuild it. Cache reuse is controlled by Antigravity and is not guaranteed.',
-            ));
-            guidance.append(makeHelp(
-                'Each saved character or group chat has its own session. Continue, impersonation and quiet/background generations ' +
-                'stay stateless unless the caller explicitly supplies session settings. Shared mode lets auxiliary Connection Manager ' +
-                'profiles join the current chat using the opt-in preset snippet below.',
-            ));
-            const ttlLabel = el('label', 'st-subs-label', 'Idle session retention (minutes)');
-            ttlLabel.htmlFor = 'stSubsGeminiSessionTtl';
-            const ttlInput = document.createElement('input');
-            ttlInput.id = 'stSubsGeminiSessionTtl';
-            ttlInput.className = 'text_pole';
-            ttlInput.type = 'number';
-            ttlInput.min = '1';
-            ttlInput.max = '10080';
-            ttlInput.step = '1';
-            ttlInput.value = String(settings.gemini.sessionMode === 'shared' ? settings.gemini.sharedTtlMinutes : settings.gemini.sessionTtlMinutes);
-            ttlInput.addEventListener('change', () => {
-                const value = ttlInput.valueAsNumber;
-                const valid = Number.isInteger(value) && value >= 1 && value <= 10080;
-                ttlInput.classList.toggle('st-subs-invalid', !valid);
-                ttlInput.setAttribute('aria-invalid', valid ? 'false' : 'true');
-                if (!valid) return;
-                settings.gemini[settings.gemini.sessionMode === 'shared' ? 'sharedTtlMinutes' : 'sessionTtlMinutes'] = value;
-                saveSettingsDebounced();
-            });
-            limits.append(ttlLabel, ttlInput, makeHelp('1–10,080 minutes. Shared defaults to 30; Adaptive/Persistent retain their separate setting (default 360). Each completed call refreshes the idle timeout. This is the plugin’s mapping lifetime, not Antigravity’s cache lifetime, and does not delete CLI history.'));
-
-            const sharedControls = el('div', 'st-subs-shared-controls');
-            guidance.append(makeHelp(
-                'Shared sends the complete current request into a retained native conversation, even when assembled prompts change. ' +
-                'Requests in that chat/epoch run one at a time, including pooled lanes. Earlier prompts and auxiliary replies remain in native history; ' +
-                'current snapshots cannot erase them. Explicit edits, deletions, swipes and regeneration start a fresh conversation. ' +
-                'A request must fit the CLI input limit (about 180,000 UTF-8 bytes); larger snapshots are rejected before generation. ' +
-                'Shared can reuse native cached history while resending the current prompt, so cache savings vary.',
-            ));
-            sharedControls.append(makeCheckboxRow('Pool Shared sessions by resolved model/runtime', 'stSubsGeminiSharedPool', settings.gemini.sharedPool === true, (v) => {
-                settings.gemini.sharedPool = v;
-                updateSessionControls();
-                invalidateBudgetPreview();
-                saveSettingsDebounced();
-                void refreshGeminiSession();
             }));
-            guidance.append(makeHelp('Opt-in: keep one independent Snapshot session per compatible runtime within this saved chat. Compatible chat and auxiliary tasks share a lane. Other models, efforts and runtime settings get separate lanes. The existing single-conversation Shared mode remains available. Switching strategies does not migrate old sessions; reset the chat to start fresh.'));
-            const exactNarrativeControl = makeCheckboxRow('Verified narrative append (experimental)', 'stSubsGeminiExactNarrative', settings.gemini.exactNarrative === true, (v) => {
-                settings.gemini.exactNarrative = v;
-                if (v) settings.gemini.partitionedSnapshot = false;
-                updateSessionControls();
-                invalidateBudgetPreview();
+            appendControls.append(makeCheckboxRow('Append mode for the main chat', 'stSubsGeminiAppendMode', settings.gemini.appendMode === true, (v) => {
+                settings.gemini.appendMode = v;
+                restoreRow.hidden = !v;
+                updateGeminiControls();
                 saveSettingsDebounced();
-                void refreshGeminiSession();
-            });
-            const exactGroup = el('div', 'st-subs-control-group');
-            exactGroup.append(exactNarrativeControl, makeHelp('Requires Shared Pool. Main chat gets a separate exact-history lane. Only an unchanged complete prefix, verified previous reply and one new plain text user message can resume. Edited, hidden or moved prompts rebuild; auxiliary lanes remain Snapshot. The complete current prompt must still fit the existing 180 KB guard. This may reduce repeated bytes on compatible turns, but frequent dynamic state changes can reduce cache reuse.'));
-            sharedControls.append(exactGroup);
-            const partitionedSnapshotControl = makeCheckboxRow('Partitioned Snapshot narrative (experimental)', 'stSubsGeminiPartitionedSnapshot', settings.gemini.partitionedSnapshot === true, (v) => {
-                settings.gemini.partitionedSnapshot = v;
-                updateSessionControls();
-                invalidateBudgetPreview();
-                saveSettingsDebounced();
-                void refreshGeminiSession();
-            });
-            const partitionGroup = el('div', 'st-subs-control-group');
-            partitionGroup.append(partitionedSnapshotControl, makeHelp('Subscription-only Shared Pool, mutually exclusive with Verified Append. Moves the original leading system block into an immutable private session agent. Later instructions, all history and the current message stay in the stdin snapshot. Any leading change rebuilds the narrative agent. Existing stdin and combined guards still apply. Custom-agent placement changes the provider representation; live narrative equivalence is not guaranteed. The MemoryBooks pressure handoff applies only to ordinary snapshots.'));
-            sharedControls.append(partitionGroup);
-            const maxTurnsLabel = el('label', 'st-subs-label', 'Shared calls before rebuilding');
-            maxTurnsLabel.htmlFor = 'stSubsGeminiSharedMaxTurns';
-            const maxTurnsInput = document.createElement('input');
-            maxTurnsInput.id = 'stSubsGeminiSharedMaxTurns';
-            maxTurnsInput.className = 'text_pole';
-            maxTurnsInput.type = 'number';
-            maxTurnsInput.min = '2';
-            maxTurnsInput.max = '200';
-            maxTurnsInput.step = '1';
-            maxTurnsInput.value = String(settings.gemini.sharedMaxTurns);
-            maxTurnsInput.addEventListener('change', () => {
-                const value = maxTurnsInput.valueAsNumber;
-                const valid = Number.isInteger(value) && value >= 2 && value <= 200;
-                maxTurnsInput.classList.toggle('st-subs-invalid', !valid);
-                maxTurnsInput.setAttribute('aria-invalid', valid ? 'false' : 'true');
-                if (!valid) return;
-                settings.gemini.sharedMaxTurns = value;
-                saveSettingsDebounced();
-            });
-            const sharedLimits = el('div', 'st-subs-control-group');
-            sharedLimits.append(maxTurnsLabel, maxTurnsInput, makeHelp('2–200 completed calls per session (per lane with pooling); default 32, counting compatible chat and extension requests together. The session also rebuilds before estimated submitted content exceeds 720,000 bytes. This bounds accumulated history; it is not a measurement of native context or cache size.'));
-            limits.append(sharedLimits);
-            profile.append(makeHelp(
-                'Use the same Subscriptions endpoint. With pooling enabled, different Gemini models and runtime settings get independent sessions; otherwise use the same model and effort. The compatibility bridge also supports a preset saved under another API source. In the auxiliary profile’s saved Chat Completion ' +
-                'preset, add this to Custom API → Include Body, save the preset, and select it in that profile. ' +
-                'The extension must include the preset when making requests (the Connection Manager default). ' +
-                'Keep the main chat’s preset unchanged. The macro reads the current saved chat and reset epoch on each call; ' +
-                'switching chats or resetting requires no recopy. Requests made without a preset do not join automatically. ' +
-                'Finish or cancel background jobs before switching chats; the macro uses the chat active when its request is assembled.',
-            ));
-            const profileBody = document.createElement('textarea');
-            profileBody.className = 'text_pole';
-            profileBody.rows = 3;
-            profileBody.readOnly = true;
-            profileBody.value = GEMINI_SHARED_PROFILE_BODY;
-            profileBody.setAttribute('aria-label', 'Shared auxiliary profile Include Body snippet');
-            const copyProfile = makeButton('st-subs-session-button', 'Copy profile snippet', 'Copy the Shared session Include Body snippet');
-            copyProfile.addEventListener('click', async () => {
-                try {
-                    if (typeof globalThis.navigator?.clipboard?.writeText !== 'function') throw new Error('Clipboard unavailable');
-                    await globalThis.navigator.clipboard.writeText(GEMINI_SHARED_PROFILE_BODY);
-                    toast?.success?.('Copied. Add this to the auxiliary profile’s saved preset Include Body.', 'Subscriptions');
-                } catch {
-                    profileBody.focus();
-                    profileBody.select();
-                    toast?.info?.('The snippet is selected. Copy it and paste into the auxiliary profile’s saved preset Include Body.', 'Subscriptions');
-                }
-            });
-            profile.append(profileBody, copyProfile);
-            if (!disposeSharedProfileBridge) profile.append(makeHelp('The Shared profile compatibility bridge is unavailable on this SillyTavern version. Check the auxiliary request actually includes expanded session settings; main chat Shared mode is still available.'));
-            if (!disposeSharedMacro && !disposeSharedProfileBridge) profile.append(makeHelp('The Shared profile macro could not be registered. Update SillyTavern before using the auxiliary snippet.'));
-            config.append(sharedControls, limits, profile, monitoring, guidance);
-            function updateSessionControls() {
-                const shared = settings.gemini.sessionMode === 'shared';
-                sharedControls.hidden = !shared;
-                sharedLimits.hidden = !shared;
-                profile.hidden = !shared;
-                limits.hidden = settings.gemini.sessionMode === 'stateless' || settings.gemini.backend === 'api';
-                canonicalControls.hidden = settings.gemini.backend !== 'api';
-                accountPanel.hidden = settings.gemini.backend !== 'subscription';
-                exactGroup.hidden = !settings.gemini.sharedPool
-                    || (settings.gemini.backend === 'subscription' && settings.gemini.partitionedSnapshot === true);
-                partitionGroup.hidden = !settings.gemini.sharedPool || settings.gemini.exactNarrative === true
-                    || settings.gemini.backend !== 'subscription';
+            }));
+            appendControls.append(makeHelp('Keeps one Antigravity conversation per chat and sends only the new part of each turn while the earlier prompt is unchanged, so most of it is read from cache. A changed system prompt (for example a new memory), an edited message, a long pause or a long conversation starts a fresh one automatically.'));
+            restoreRow.hidden = settings.gemini.appendMode !== true;
+            restoreRow.append(makeHelp('Off by default. Saves the conversation after each reply (a private copy of Antigravity\'s own conversation files in the plugin\'s .runtime folder), so a reroll, a swipe or going back to an earlier swipe continues from the matching point instead of resending everything. Copying those files is outside Antigravity\'s supported interfaces.'));
+            appendControls.append(restoreRow);
+            config.append(appendControls);
+
+            config.append(guidance);
+            function updateGeminiControls() {
                 const g = settings.gemini;
-                const strategy = g.backend === 'api' ? 'API' : shared && g.sharedPool
-                    ? (g.backend === 'subscription' && g.partitionedSnapshot ? 'Partitioned pool' : g.exactNarrative ? 'Verified append pool' : 'Shared pool')
-                    : g.sessionMode;
-                configTitle.textContent = 'Gemini configuration · ' + BACKEND_SHORT[g.backend] + ' / ' + strategy;
-                ttlInput.value = String(shared ? settings.gemini.sharedTtlMinutes : settings.gemini.sessionTtlMinutes);
-                ttlLabel.textContent = shared ? 'Shared idle session retention (minutes)' : 'Idle session retention (minutes)';
-                ttlInput.classList.remove('st-subs-invalid');
-                ttlInput.setAttribute('aria-invalid', 'false');
+                canonicalControls.hidden = g.backend !== 'api';
+                appendControls.hidden = g.backend === 'api';
+                accountPanel.hidden = g.backend !== 'subscription';
+                const mode = g.backend === 'api' ? 'API' : g.appendMode ? 'append mode' : 'fresh per turn';
+                configTitle.textContent = 'Gemini configuration · ' + BACKEND_SHORT[g.backend] + ' / ' + mode;
             }
-            updateSessionControls();
-            monitoring.append(makeCheckboxRow('Enable session diagnostics (metadata only)', 'stSubsGeminiDiagnostics', settings.gemini.diagnostics, (v) => {
-                settings.gemini.diagnostics = v;
-                saveSettingsDebounced();
-            }));
-
-            monitoring.append(makeCheckboxRow('Preview Shared narrative context budget', 'stSubsGeminiContextMonitor', settings.gemini.contextMonitor, (v) => {
-                settings.gemini.contextMonitor=v;
-                invalidateBudgetPreview(v?'Awaiting the next supported narrative request.':'Context preview is off.');
-                saveSettingsDebounced();
-            }));
-            monitoring.append(makeHelp('Opt-in, zero model calls. Before a normal Shared narrative request, measure its assembled browser messages on this SillyTavern server using the same folding rules as the backend. Adds one same-origin POST (up to a two-second timeout); no standalone fallback, saved prompt, or generation changes. The final backend request may differ. Warnings do not block generation.'));
-            monitoring.append(makeCheckboxRow('Check MemoryBooks consolidation under context pressure', 'stSubsGeminiMemoryPressure', settings.gemini.memoryPressure, (v) => {
-                settings.gemini.memoryPressure=v;
-                invalidateBudgetPreview('Awaiting the next supported narrative request.');
-                saveSettingsDebounced();
-            }));
-            monitoring.append(makeHelp('Requires the context preview. At 80% or above (or blocked), inspect the automatic single-character chat-bound Memory Book via the same-origin read-only world-info endpoint. No extra model call, prompt mutation, automatic consolidation, or memory write. Group, manual and narrator-cast books are not inferred.'));
-            const budgetBox=el('div','st-subs-session-box',settings.gemini.contextMonitor?'Awaiting the next supported narrative request.':'Context preview is off.');
-            budgetBox.id='st_subs_gemini_context_budget';
-            budgetBox.setAttribute('aria-live','polite');
-            gemini.append(el('h4','st-subs-dashboard-heading','Narrative input budget'),budgetBox);
-            const budgetHelp = disclosure('About the input budget');
-            budgetHelp.append(makeHelp('Last measured preview, not a live counter while editing. Changes compare consecutive previews for the same chat, epoch, and model in this tab. Cached tokens and submitted session bytes appear separately below. Neither is the 180 KB single-message budget.'));
-
-            gemini.append(budgetHelp);
-
-            const sessionHeader = el('div', 'st-subs-session-controls');
-            sessionHeader.append(el('h4', 'st-subs-dashboard-heading', 'Current chat sessions'));
-            const sessionRefresh = makeButton('st-subs-session-button', 'Refresh', 'Refresh the current Gemini session');
-            sessionRefresh.addEventListener('click', () => { void refreshGeminiSession(); });
-            const sessionReset = makeButton('st-subs-session-button', 'Reset session', 'Reset all native session lanes for the current chat');
-            sessionReset.id = 'st_subs_gemini_session_reset';
-            sessionReset.setAttribute('aria-disabled', 'false');
-            sessionReset.addEventListener('click', () => { void resetGeminiSession(); });
-            sessionHeader.append(sessionRefresh, sessionReset);
-            const sessionBox = el('div', 'st-subs-session-box', 'Refresh to inspect this chat’s native conversation, usage counters and last routing decision.');
-            sessionBox.id = 'st_subs_gemini_session';
-            sessionBox.setAttribute('aria-live', 'polite');
-            const sessionHelp = disclosure('About session telemetry');
-            sessionHelp.append(makeHelp('Only session metadata is shown here. Missing usage is marked Unavailable; zero cache reads means a reported zero. CLI totals and last-request usage can use different accounting scopes. Use the native conversation ID to find its history in Antigravity or agy-lens.'));
-            gemini.append(sessionHeader, sessionBox, sessionHelp, config);
-            gemini.previousElementSibling?.addEventListener('click', () => { if (!sessionInspected) void refreshGeminiSession(); void refreshGeminiAccount(); });
+            updateGeminiControls();
+            gemini.append(config);
+            gemini.previousElementSibling?.addEventListener('click', () => { void refreshGeminiAccount(); });
         }
 
         // ── Status & quota ──
@@ -2592,25 +1650,11 @@ function boot() {
 
     const drawer = addExtensionSettings(settings);
     eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
-    if (eventTypes.CHAT_CHANGED) eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
     if (eventTypes.GENERATION_ENDED) eventSource.on(eventTypes.GENERATION_ENDED, onGenerationEnded);
-    const sharedHistoryHandlers = [
-        [eventTypes.MESSAGE_EDITED, 'message edited'],
-        [eventTypes.MESSAGE_DELETED, 'message deleted'],
-        [eventTypes.MESSAGE_SWIPED, 'swipe changed'],
-    ].filter(([type]) => type).map(([type, reason]) => [type, () => onSharedHistoryChanged(reason)]);
-    for (const [type, handler] of sharedHistoryHandlers) eventSource.on(type, handler);
-
     self.dispose = () => {
         disposed = true;
-        ++budgetGen;
-        lastBudgetPreview=null;
         try { eventSource.removeListener?.(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady); } catch { /* ignore */ }
-        try { if (eventTypes.CHAT_CHANGED) eventSource.removeListener?.(eventTypes.CHAT_CHANGED, onChatChanged); } catch { /* ignore */ }
         try { if (eventTypes.GENERATION_ENDED) eventSource.removeListener?.(eventTypes.GENERATION_ENDED, onGenerationEnded); } catch { /* ignore */ }
-        for (const [type, handler] of sharedHistoryHandlers) {
-            try { eventSource.removeListener?.(type, handler); } catch { /* ignore */ }
-        }
         try { disposeSharedProfileBridge?.(); } catch { /* ignore */ }
         try { disposeSharedMacro?.(); } catch { /* ignore */ }
         drawer.remove();

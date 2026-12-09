@@ -20,14 +20,13 @@ shows up, the rest stay out of the way.
 
 ## Fork: v3.6.1
 
-This fork of [LukaTheHero's original Subscriptions plugin](https://github.com/LukaTheHero/SillyTavern-Subscriptions) extends Gemini with native session reuse, Shared Pool, opt-in Verified Narrative Append and experimental Partitioned Snapshot, context budget monitoring, MemoryBooks pressure assistance, compact session cards and AGY subscription quota.
+This fork of [LukaTheHero's original Subscriptions plugin](https://github.com/LukaTheHero/SillyTavern-Subscriptions) adds a Gemini append mode and AGY subscription quota.
 
-- [Gemini sessions](docs/GEMINI_SESSIONS.md)
-- [Shared Pool and auxiliary profiles](docs/GEMINI_SHARED_POOL.md)
-- [Partitioned Snapshot and component contract](docs/COMPONENT_SYNC_V36.md)
-- [Compact dashboard and quota](docs/COMPACT_DASHBOARD.md)
+**Append mode** keeps one Antigravity conversation per chat. A normal turn resumes it and sends only the new messages while the earlier prompt is unchanged, so the rest is read from cache. A changed system prompt (for example a new memory), an edited message, a gap over 20 minutes, 8 turns or a very long conversation starts a fresh one. With *Restore on reroll and swipe*, the conversation is saved after each reply so a reroll, a swipe or going back to an earlier swipe continues from the matching point. Append mode is on by default and restore is off; both apply to the Antigravity CLI backend. Restore is opt-in because it copies Antigravity's own conversation files, which is outside the harness's supported interfaces.
 
-Quota refresh requires AGY 1.5.22+ and explicit Subscription-only Gemini routing. It reports provider quota, not token counts, and does not request a generation. Partitioned Snapshot is experimental and still resends the mutable context; it does not remove previous native snapshots. All existing safeguards and opt-in defaults remain in place.
+The earlier native-session modes (Adaptive, Persistent, Shared, Shared Pool, Verified Narrative Append, Partitioned Snapshot), the context budget preview and the MemoryBooks pressure check have been removed. Saved settings for them are ignored. Presets that contain `{{subscriptions_gemini_shared}}` keep working: the macro now expands to plain Gemini settings.
+
+Quota refresh requires AGY 1.5.22+ and explicit Subscription-only Gemini routing. It reports provider quota, not token counts, and does not request a generation.
 
 ## Quick start
 
@@ -75,9 +74,8 @@ changed: [CHANGELOG.md](CHANGELOG.md).
   character card is the *real* system prompt; Codex's tools are switched off.
 - **Gemini** — Antigravity's model list (Gemini 3.8/3.7/3.6 Flash, 3.1 Pro,
   each with its effort levels), long chats piped safely to the CLI, every turn
-  run by a plugin-owned agent with no tools. Optional native sessions resume
-  compatible chats through `agy --conversation`, with per-request cache
-  counters and a scoped session panel. [Setup and limitations](docs/GEMINI_SESSIONS.md).
+  run by a plugin-owned agent with no tools. The append mode resumes the
+  chat's conversation through `agy --conversation` and sends only the new turn.
 - **Subscription only by default.** Nothing but your logins is ever billed
   unless you opt in: per provider you can switch to *Auto* or *API key only*
   (see the panel reference for what Auto means per provider). Any
@@ -193,10 +191,8 @@ Settings in the panel apply from the next message — no reconnect needed.
 | | Reasoning summary | auto / concise / detailed / none. |
 | Gemini | Backend | **Antigravity CLI only (default)** — your Google sign-in. If agy's own settings route it to a Gemini API key or relay, Subscription refuses; *Auto* runs agy as configured (a key or relay there is billed on every request) and uses a key directly only when agy is missing. *API* uses `GEMINI_API_KEY` / `GOOGLE_API_KEY` with Google's endpoint, or `GOOGLE_GEMINI_BASE_URL` for a relay. |
 | | Reasoning effort | Overrides the `-high/-medium/-low` suffix where the model offers that level (Gemini 3.1 Pro: High and Low). |
-| | Native chat sessions | **Stateless (default)** preserves existing behavior. *Adaptive* resumes an unchanged history and rebuilds when it changes. *Persistent* requires a reset on divergence. *Shared (experimental)* appends complete task snapshots to one native conversation across explicitly joined chat/extension requests. Applies to the AGY backend. |
-| | Idle session retention | 1–10,080 minutes; default 360 for exact modes and a separate 30-minute setting for Shared. Sliding inactivity policy for the plugin mapping, independent of provider cache lifetime. Does not delete AGY history or stored session agents. |
-| | Shared limits and profile setup | Default 32 completed calls per conversation (configurable 2–200); rebuilds before another snapshot exceeds an estimated 720,000 submitted bytes. Each framed task must fit the 180,000-byte CLI stdin budget. The panel supplies an opt-in preset macro for extension requests. |
-| | Session diagnostics | Optional metadata-only server logs. The current chat panel shows conversation ID, routing reason, last-request usage and cumulative CLI counters. *Reset session* gives the chat a new session identity. |
+| | Append mode for the main chat | **On (default).** Resumes the chat's Antigravity conversation and sends only the new turn while the earlier prompt is unchanged; otherwise a fresh conversation starts. Main-chat turns only (normal, swipe, regenerate, continue); background requests are always fresh. Hidden for the API backend. |
+| | Restore on reroll and swipe | **Off (default).** Opt-in because it copies Antigravity's own conversation files. Saves the conversation after each reply (private copies under `.runtime/b2-checkpoints`, cleared at restart) so rerolls and swipes continue from the matching point. |
 | Status & quota | Refresh | Per provider and per selected backend: CLI found (with version), login state, routing, key availability, Claude 5h/7d windows (plus per-model weekly caps and Extra Usage), Codex rate limits, and Gemini subscription quota (manual refresh with supported AGY CLI). |
 
 Leave SillyTavern's native **Reasoning Effort** dropdown on *Auto*; the panel
@@ -210,33 +206,10 @@ or caller supplies explicit settings, they get the plugin's built-in
 defaults: the subscription backend (never an API key), adaptive thinking, the
 model's default effort, fast mode off.
 
-Gemini background jobs are also **stateless by default**, so they cannot
-append to the narrative conversation. A profile can opt into its own native
-session by supplying an explicit `session_id` and a distinct `workload` in
-Include Body. Merely giving two profiles different names is insufficient.
-For **Shared (experimental)**, select the mode in the panel and put this in
-the **auxiliary** profile's saved Chat Completion preset Include Body:
-
-```yaml
-subscriptions:
-  provider: gemini
-  gemini: {{subscriptions_gemini_shared}}
-```
-
-Select that saved preset in Connection Manager and use the same Gemini model
-and endpoint as the main chat. The macro resolves the current saved chat and
-reset epoch when each request is assembled; it requires preset processing
-(`includePreset: true`). Keep the main narrative preset free of this auxiliary
-macro. This works without changing the calling extension when it uses that
-profile path. Requests bypassing preset expansion do not join automatically.
-Finish or cancel background jobs before switching chats: the macro uses the
-chat active when the request is assembled, and cannot infer the origin of a
-delayed extension payload.
-
-Shared resends each current prompt and keeps earlier tasks in native history;
-it does not provide exact transcript equivalence or guarantee cache hits.
-See [Gemini native sessions](docs/GEMINI_SESSIONS.md) for the configuration,
-cache accounting and an AGY Lens validation walkthrough.
+Gemini background requests are always **fresh**: they never join the main
+chat's append-mode conversation. Presets saved for the removed Shared mode may
+contain `{{subscriptions_gemini_shared}}` in their Include Body; the macro now
+expands to the panel's Gemini backend and effort as a plain request.
 
 ## Endpoints
 
@@ -371,9 +344,6 @@ npm install --include=dev         # includes the pinned fast-check development d
 npm test                          # examples, generated properties and fake-CLI integration
 npm run test:properties           # generated regression checks only
 npm run bench:fold                # baseline comparison; several minutes for oversized histories
-npm run bench:sessions            # baseline registry comparison; no model calls
-python3 -m pip install -r proofs/requirements.txt
-npm run prove                    # optional Z3 checks; Python is not needed to run the plugin
 node test/integration.js          # standalone listener on :8911, status + model lists
 LIVE=1 node test/integration.js   # + one tiny chat per ready provider (spends subscription quota)
 BACKEND=auto LIVE=codex node test/integration.js   # opt in to key/relay billing for a test

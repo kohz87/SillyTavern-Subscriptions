@@ -8,8 +8,6 @@
     "test": "node scripts/run-tests.mjs",
     "test:properties": "node scripts/run-tests.mjs --test-name-pattern=property",
     "bench:fold": "node scripts/bench-fold.mjs",
-    "bench:sessions": "node scripts/bench-sessions.mjs",
-    "prove": "python3 scripts/prove-invariants.py",
     "doctor": "node scripts/doctor.js",
     "integration": "node test/integration.js"
   },

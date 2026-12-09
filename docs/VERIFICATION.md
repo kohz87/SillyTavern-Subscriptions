@@ -1,5 +1,7 @@
 # Performance and verification
 
+> **Note:** The native-session modes (Adaptive, Persistent, Shared, Shared Pool), Partitioned Snapshot, the context budget preview, the session benchmarks and the Z3 proof scripts were removed (see CHANGELOG, Unreleased). Sections about them below are historical.
+
 ## 3.3.0 Shared-session verification
 
 The complete suite passes **409/409 tests on Node 24.22.3 and Node 18.20.8**,

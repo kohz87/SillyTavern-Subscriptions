@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     loadSettings, buildGeminiSharedMacro, prepareGeminiSharedProfileRequest,
-    installGeminiSharedProfileBridge, geminiSessionScope, rotateGeminiSharedEpoch,
-    GEMINI_SHARED_PROFILE_BODY,
+    installGeminiSharedProfileBridge, GEMINI_SHARED_MACRO,
 } from '../index.js';
 import { extractRequestSettings } from '../lib/settings.js';
 
 const marker = '{{subscriptions_gemini_shared}}';
-const presetBody = GEMINI_SHARED_PROFILE_BODY + '\ncustom_field: keep-me';
+// The Include Body that presets saved for the removed Shared mode still carry.
+const presetBody = `subscriptions:\n  provider: gemini\n  gemini: {{${GEMINI_SHARED_MACRO}}}` + '\ncustom_field: keep-me';
 const profile = {
     model: 'gemini-4-hydrogen-low', chat_completion_source: 'custom',
     custom_url: 'http://127.0.0.1:8901/gemini/v1/', messages: [{ role: 'user', content: 'fixture' }],
@@ -17,7 +17,7 @@ const options = { presetName: 'SS_v2_low' };
 const fixture = () => {
     const settings = loadSettings({});
     Object.assign(settings.gemini, {
-        clientId: '12345678-1234-4567-8123-123456789abc', sessionMode: 'shared', sharedPool: true,
+        clientId: '12345678-1234-4567-8123-123456789abc', effort: 'low',
     });
     const preset = Object.freeze({ chat_completion_source: 'makersuite', custom_include_body: presetBody });
     const context = {
@@ -32,6 +32,15 @@ const fixture = () => {
 };
 const config = request => JSON.parse(request.custom_include_body.match(/^  gemini: (.*)$/m)[1]);
 const parsed = request => extractRequestSettings({ subscriptions: { gemini: config(request) } }).gemini;
+// Expanded: plain settings only, never a chat identity or the append mode.
+const plain = (request) => {
+    const c = config(request);
+    assert.equal(c.session_mode, 'stateless');
+    assert.equal(c.session_id, undefined);
+    assert.equal(c.diag_chat, undefined);
+    assert.equal(c.append_mode, undefined);
+    return parsed(request);
+};
 
 test('BRIDGE-01 makersuite preset on Custom profile retains opted-in body before source conversion', () => {
     const { settings, context, preset } = fixture();
@@ -49,13 +58,10 @@ test('BRIDGE-01 makersuite preset on Custom profile retains opted-in body before
     assert.equal(profile.custom_include_body, undefined);
     assert.equal(preset.custom_include_body, presetBody);
     assert.equal(assemble(next).custom_include_body, presetBody.replace(marker, () => buildGeminiSharedMacro(settings, context)));
-    const scope = geminiSessionScope(settings, context);
-    const got = parsed(assemble(next));
-    assert.equal(got.sessionMode, 'shared');
-    assert.equal(got.sessionPool, true);
-    assert.equal(got.sessionId, scope.session_id);
-    assert.equal(got.sessionEpoch, scope.session_epoch);
-    assert.equal(got.workload, 'extension');
+    const got = plain(assemble(next));
+    assert.equal(got.backend, 'subscription');
+    assert.equal(got.effort, 'low');
+    assert.equal(got.appendMode, undefined);
     assert.ok(next.custom_include_body.endsWith('\ncustom_field: keep-me'));
 });
 
@@ -65,7 +71,7 @@ test('BRIDGE-02 only configured Gemini/unified Custom endpoints are admitted', (
         'http://127.0.0.1:8901', 'http://127.0.0.1:8901/v1',
         'http://127.0.0.1:8901/gemini/v1/', 'http://127.0.0.1:8901/v1/',
     ]) {
-        assert.equal(parsed(prepareGeminiSharedProfileRequest({ ...profile, custom_url: url }, options, settings, context)).sessionPool, true);
+        assert.equal(plain(prepareGeminiSharedProfileRequest({ ...profile, custom_url: url }, options, settings, context)).effort, 'low');
     }
     for (const url of [
         undefined, '', 'https://generativelanguage.googleapis.com/v1',
@@ -83,7 +89,7 @@ test('BRIDGE-02 only configured Gemini/unified Custom endpoints are admitted', (
     }
     settings.endpointBase = 'https://proxy.example/st/subscriptions';
     const request = { ...profile, custom_url: settings.endpointBase + '/gemini/v1' };
-    assert.equal(parsed(prepareGeminiSharedProfileRequest(request, options, settings, context)).sessionPool, true);
+    assert.equal(plain(prepareGeminiSharedProfileRequest(request, options, settings, context)).effort, 'low');
     assert.equal(prepareGeminiSharedProfileRequest(profile, options, settings, context), profile);
 });
 
@@ -98,35 +104,25 @@ test('BRIDGE-03 explicit overrides win, no named preset means no implicit opt-in
     }
     const request = { ...profile, custom_include_body: presetBody + '\nother: "{{date}}"' };
     const prepared = prepareGeminiSharedProfileRequest(request, undefined, settings, context);
-    assert.equal(parsed(prepared).sessionPool, true);
+    assert.equal(plain(prepared).effort, 'low');
     assert.ok(prepared.custom_include_body.endsWith('\nother: "{{date}}"'));
     assert.equal(prepareGeminiSharedProfileRequest(prepared, options, settings, context), prepared);
 });
 
-test('BRIDGE-04 the live chat/epoch/settings are resolved for each request; disabled or unsafe scopes are stateless', () => {
+test('BRIDGE-04 each expansion reads the current panel settings and stays a plain request', () => {
     const { settings, context } = fixture();
-    const prepare = () => parsed(prepareGeminiSharedProfileRequest(profile, options, settings, context));
-    const first = prepare();
-    const epoch = '87654321-4321-4765-8321-cba987654321';
-    assert.equal(rotateGeminiSharedEpoch(settings, context, () => epoch).epoch, epoch);
-    assert.equal(prepare().sessionEpoch, epoch);
+    const prepare = () => plain(prepareGeminiSharedProfileRequest(profile, options, settings, context));
+    assert.equal(prepare().effort, 'low');
+    settings.gemini.effort = 'high';
+    assert.equal(prepare().effort, 'high');
     context.chatId = 'Another chat {{date}}';
-    assert.notEqual(prepare().sessionId, first.sessionId);
-    assert.ok(prepare().sessionId.includes('{{date}}'));
-    settings.gemini.sharedPool = false;
-    assert.equal(prepare().sessionMode, 'shared');
-    assert.equal(prepare().sessionPool, undefined);
-    settings.gemini.sharedPool = true;
-    settings.enabled = false;
-    assert.equal(prepare().sessionMode, 'stateless');
-    assert.equal(prepare().sessionId, undefined);
-    settings.enabled = true;
+    assert.equal(prepare().effort, 'high');
     settings.gemini.backend = 'api';
-    assert.equal(prepare().sessionMode, 'stateless');
-    settings.gemini.backend = 'subscription';
-    context.chatMetadata.subscriptions_gemini_session_epoch = null;
-    assert.equal(prepare().sessionMode, 'stateless');
-    assert.equal(prepare().sessionPool, undefined);
+    settings.gemini.canonicalContext = true;
+    assert.equal(prepare().backend, 'api');
+    assert.equal(prepare().canonicalContext, true);
+    settings.enabled = false;
+    assert.equal(prepare().backend, 'api', 'the preset opted in itself, so it still expands');
 });
 
 test('BRIDGE-05 installation uses live service and preserves this, args, promise, errors, and disposal', async () => {
@@ -145,10 +141,10 @@ test('BRIDGE-05 installation uses live service and preserves this, args, promise
     assert.equal(seen[0].args[1], options);
     assert.equal(seen[0].args[2], true);
     assert.equal(seen[0].args[3], signal);
-    assert.equal(parsed(seen[0].args[0]).sessionPool, true);
+    assert.equal(plain(seen[0].args[0]).effort, 'low');
     context.chatId = 'Second chat';
     await service.processRequest(profile, options, false, signal);
-    assert.notEqual(parsed(seen[0].args[0]).sessionId, parsed(seen[1].args[0]).sessionId);
+    assert.deepEqual(config(seen[0].args[0]), config(seen[1].args[0]));
     dispose();
     dispose();
     assert.equal(service.processRequest, original);
